@@ -25,6 +25,7 @@ export class SpriteCache {
   private dpr = 1;
   private hatchPattern: CanvasPattern | null = null;
   private filmGrainPattern: CanvasPattern | null = null;
+  private halftonePattern: CanvasPattern | null = null;
   private fallbackNebulaCanvas: HTMLCanvasElement | null = null;
 
   // Static white arena + optional dot grid + shadow + hatched walls/triangles
@@ -50,12 +51,15 @@ export class SpriteCache {
   public steamCanvas: HTMLCanvasElement | null = null;
   public lanternGlowCanvas: HTMLCanvasElement | null = null;
   public eyeGlowCanvas: HTMLCanvasElement | null = null;
+  public whiteBloomCanvas: HTMLCanvasElement | null = null;
+  public softMoteCanvas: HTMLCanvasElement | null = null;
 
   constructor(hostCtx: CanvasRenderingContext2D, dpr: number) {
     this.dpr = dpr;
     if (typeof document === 'undefined') return;
     this.hatchPattern = this.createHatchPattern(hostCtx);
     this.filmGrainPattern = this.createFilmGrainPattern(hostCtx);
+    this.halftonePattern = this.createHalftonePattern(hostCtx);
     this.fallbackNebulaCanvas = this.createFallbackNebulaCanvas();
     this.buildGlowSprites();
     this.buildBallSprites(dpr);
@@ -71,6 +75,10 @@ export class SpriteCache {
 
   public getFilmGrainPattern(): CanvasPattern | null {
     return this.filmGrainPattern;
+  }
+
+  public getHalftonePattern(): CanvasPattern | null {
+    return this.halftonePattern;
   }
 
   public getFallbackNebulaCanvas(): HTMLCanvasElement | null {
@@ -354,6 +362,21 @@ export class SpriteCache {
       [0.7, 'rgba(249, 115, 22, 0.16)'],
       [1, 'rgba(249, 115, 22, 0)'],
     ]);
+    // Large soft white optical bloom for impact cores and aftermath lighting
+    this.whiteBloomCanvas = this.bakeRadialDisc(192, [
+      [0, 'rgba(255, 255, 255, 0.95)'],
+      [0.18, 'rgba(255, 255, 255, 0.62)'],
+      [0.45, 'rgba(255, 255, 255, 0.18)'],
+      [0.75, 'rgba(255, 255, 255, 0.04)'],
+      [1, 'rgba(255, 255, 255, 0)'],
+    ]);
+    // Soft circular bokeh mote for aftermath particles
+    this.softMoteCanvas = this.bakeRadialDisc(32, [
+      [0, 'rgba(255, 255, 255, 0.95)'],
+      [0.42, 'rgba(255, 255, 255, 0.55)'],
+      [0.78, 'rgba(255, 255, 255, 0.12)'],
+      [1, 'rgba(255, 255, 255, 0)'],
+    ]);
   }
 
   private createHatchPattern(hostCtx: CanvasRenderingContext2D): CanvasPattern | null {
@@ -385,6 +408,18 @@ export class SpriteCache {
       g.fillRect(x, y, 1, 1);
     }
     return hostCtx.createPattern(c, 'repeat');
+  }
+
+  private createHalftonePattern(hostCtx: CanvasRenderingContext2D): CanvasPattern | null {
+    const tile = makeCanvas(12, 12);
+    const g = tile.getContext('2d');
+    if (!g) return null;
+    g.fillStyle = 'rgba(255, 255, 255, 0.24)';
+    g.beginPath();
+    g.arc(3, 3, 1.55, 0, TWO_PI);
+    g.arc(9, 9, 1.55, 0, TWO_PI);
+    g.fill();
+    return hostCtx.createPattern(tile, 'repeat');
   }
 
   private createFallbackNebulaCanvas(): HTMLCanvasElement | null {

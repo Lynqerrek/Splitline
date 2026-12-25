@@ -201,6 +201,27 @@ interface DeathShrineSlash {
   period: number;
 }
 
+interface DeathSparkRibbon {
+  angle: number;
+  speed: number;
+  drag: number;
+  curl: number;
+  tailLen: number;
+  width: number;
+  delay: number;
+  tone: number;
+}
+
+interface DeathTwinkle {
+  x: number;
+  y: number;
+  size: number;
+  delay: number;
+  period: number;
+  rot: number;
+  gold: boolean;
+}
+
 export interface DeathRenderContext {
   t: number;
   ix: number;
@@ -273,6 +294,8 @@ export class DeathRenderer {
   private accretionStreaks: DeathAccretionStreak[] = [];
   private crows: DeathCrow[] = [];
   private shrineSlashes: DeathShrineSlash[] = [];
+  private sparkRibbons: DeathSparkRibbon[] = [];
+  private twinkles: DeathTwinkle[] = [];
 
   // Cached static layer canvas per death finale (rebuilt ONLY once in build())
   private staticBackdrop: HTMLCanvasElement | null = null;
@@ -731,6 +754,48 @@ export class DeathRenderer {
       });
     }
     this.shrineSlashes = sSlashes;
+
+    // 15. Curved luminous spark ribbons bursting from impact
+    const ribbons: DeathSparkRibbon[] = [];
+    for (let i = 0; i < 30; i++) {
+      const biasAlongSlash = i < 12;
+      const angle = biasAlongSlash
+        ? slashAng + (i % 2 === 0 ? 0 : Math.PI) + (rng() - 0.5) * 0.72
+        : rng() * TWO_PI;
+      ribbons.push({
+        angle,
+        speed: biasAlongSlash ? 420 + rng() * 520 : 220 + rng() * 480,
+        drag: 3.1 + rng() * 2.2,
+        curl: (rng() - 0.5) * 1.15,
+        tailLen: 0.08 + rng() * 0.14,
+        width: 1.3 + rng() * 2.2,
+        delay: rng() * 0.08,
+        tone: (rng() * 4) | 0,
+      });
+    }
+    this.sparkRibbons = ribbons;
+
+    // 16. Staggered 4-point crystal glint twinkles
+    const twinkles: DeathTwinkle[] = [];
+    for (let i = 0; i < 22; i++) {
+      const nearImpact = i < 10;
+      const r = nearImpact ? 28 + rng() * 160 : 120 + rng() * 290;
+      const a = rng() * TWO_PI;
+      twinkles.push({
+        x: nearImpact
+          ? clamp(ix + Math.cos(a) * r, 24, ARENA_WIDTH - 24)
+          : 36 + rng() * (ARENA_WIDTH - 72),
+        y: nearImpact
+          ? clamp(iy + Math.sin(a) * r, 62, ARENA_HEIGHT - 108)
+          : 64 + rng() * (ARENA_HEIGHT - 170),
+        size: nearImpact ? 8 + rng() * 14 : 6 + rng() * 11,
+        delay: rng() * 0.65,
+        period: 1.1 + rng() * 1.1,
+        rot: rng() < 0.72 ? 0 : Math.PI * 0.25,
+        gold: rng() < 0.42,
+      });
+    }
+    this.twinkles = twinkles;
 
     // Invalidate static backdrop & cached gradients so they bake once on first render
     this.cachedStyleKey = '';
@@ -2836,14 +2901,28 @@ export class DeathRenderer {
 
     if (d.deathCause === 'ball' && killerBall) {
       const pulse = reducedMotion ? 0 : Math.sin(t * 3.2) * 1.6;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.lineWidth = 5.5;
+      if (this.sprites.whiteBloomCanvas) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = 0.28;
+        const glowSize = (killerBall.radius + 26) * 2;
+        ctx.drawImage(
+          this.sprites.whiteBloomCanvas,
+          killerBall.x - glowSize * 0.5,
+          killerBall.y - glowSize * 0.5,
+          glowSize,
+          glowSize,
+        );
+        ctx.restore();
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.lineWidth = 5;
       ctx.beginPath();
       ctx.arc(killerBall.x, killerBall.y, killerBall.radius + 5.5 + pulse, 0, TWO_PI);
       ctx.stroke();
       d.renderKillerBall(ctx, killerBall);
       ctx.strokeStyle = pal.primary;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.arc(killerBall.x, killerBall.y, killerBall.radius + 5.5 + pulse, 0, TWO_PI);
       ctx.stroke();
@@ -2851,7 +2930,7 @@ export class DeathRenderer {
 
     if (d.deathCause === 'key' && d.deathMomentActive) {
       ctx.save();
-      ctx.globalAlpha = 0.28;
+      ctx.globalAlpha = 0.3;
       ctx.font = FONT_DEATH_KEY_ECHO;
       ctx.fillStyle = pal.primary;
       ctx.textAlign = 'center';
@@ -2863,18 +2942,27 @@ export class DeathRenderer {
     d.renderPlayer(ctx);
 
     if (d.deathCause === 'ball' && killerBall) {
+      const ringPulse = reducedMotion ? 0 : Math.sin(t * 2.8) * 1.8;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 16 + ringPulse, 0, TWO_PI);
+      ctx.stroke();
+
       ctx.lineCap = 'round';
       ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 4.6;
       ctx.beginPath();
-      ctx.moveTo(ix - 5.5, iy - 5.5);
-      ctx.lineTo(ix + 5.5, iy + 5.5);
-      ctx.moveTo(ix + 5.5, iy - 5.5);
-      ctx.lineTo(ix - 5.5, iy + 5.5);
+      ctx.moveTo(ix - 5.2, iy - 5.2);
+      ctx.lineTo(ix + 5.2, iy + 5.2);
+      ctx.moveTo(ix + 5.2, iy - 5.2);
+      ctx.lineTo(ix - 5.2, iy + 5.2);
       ctx.stroke();
       ctx.strokeStyle = pal.primary;
-      ctx.lineWidth = 2.4;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
+      ctx.restore();
     }
 
     if (d.deathCause === 'key' && d.deathPressedKey && d.deathMomentActive && t >= DEATH_BEAT_NEGATIVE) {
@@ -2894,14 +2982,184 @@ export class DeathRenderer {
     }
   }
 
+  private renderSmearDisc(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    r: number,
+    angle: number,
+    stretch: number,
+    color: string,
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(stretch, 1 / Math.sqrt(stretch));
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TWO_PI);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private renderHalftoneBurst(
+    ctx: CanvasRenderingContext2D,
+    ix: number,
+    iy: number,
+    innerR: number,
+    outerR: number,
+    alpha: number,
+  ) {
+    const ht = this.sprites.getHalftonePattern();
+    if (!ht || alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = ht;
+    ctx.beginPath();
+    ctx.arc(ix, iy, outerR, 0, TWO_PI);
+    ctx.arc(ix, iy, innerR, 0, TWO_PI, true);
+    ctx.fill('evenodd');
+    ctx.restore();
+  }
+
+  private renderStyleImpactMark(
+    ctx: CanvasRenderingContext2D,
+    style: DeathStyle,
+    ix: number,
+    iy: number,
+    angle: number,
+    primary: string,
+    secondary: string,
+    step: number,
+  ) {
+    const jitter = (step % 2 === 0 ? 1 : -1) * 0.06;
+    if (style === 'domain_shrine') {
+      // Triple razor cross-cleave bars
+      this.renderDeathSlashArc(ctx, ix, iy, angle + 0.55 + jitter, 980, 14, primary, 0.96);
+      this.renderDeathSlashArc(ctx, ix, iy, angle - 0.55 - jitter, 980, 10, secondary, 0.94);
+      this.renderDeathSlashArc(ctx, ix, iy, 0.02 + jitter * 0.5, 960, 5, primary, 0.85);
+    } else if (style === 'crimson_pole' || style === 'crimson_moon') {
+      // Stark eclipse disc with radial crow-wing wedges
+      const mx = ARENA_WIDTH * 0.5;
+      const my = 248;
+      ctx.save();
+      ctx.strokeStyle = primary;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(mx, my, 152 + (step % 2) * 8, 0, TWO_PI);
+      ctx.stroke();
+      ctx.fillStyle = secondary;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * TWO_PI + angle * 0.3 + step * 0.09;
+        ctx.beginPath();
+        ctx.moveTo(ix + Math.cos(a) * 32, iy + Math.sin(a) * 32);
+        ctx.lineTo(ix + Math.cos(a - 0.07) * 440, iy + Math.sin(a - 0.07) * 440);
+        ctx.lineTo(ix + Math.cos(a + 0.07) * 440, iy + Math.sin(a + 0.07) * 440);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (style === 'spirit_beam' || style === 'orbital_beam') {
+      // Thick incandescent energy lance with parallel rail lines
+      const beamAng = style === 'orbital_beam' ? Math.PI * 0.5 : angle;
+      ctx.save();
+      ctx.translate(ix, iy);
+      ctx.rotate(beamAng);
+      ctx.fillStyle = primary;
+      ctx.fillRect(-920, -28 - (step % 2) * 6, 1840, 56 + (step % 2) * 12);
+      ctx.fillStyle = secondary;
+      ctx.fillRect(-920, -9, 1840, 18);
+      ctx.fillRect(-920, -52, 1840, 2.5);
+      ctx.fillRect(-920, 50, 1840, 2.5);
+      ctx.restore();
+    } else if (style === 'lightning_tempest') {
+      // Multi-forked burning bolt cutting down to impact
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = 0; i < this.boltSegs.length; i++) {
+        const seg = this.boltSegs[i];
+        ctx.strokeStyle = seg.depth === 0 ? secondary : primary;
+        ctx.lineWidth = seg.width * (step % 2 === 0 ? 1.85 : 1.3);
+        ctx.beginPath();
+        ctx.moveTo(seg.x0, seg.y0);
+        ctx.lineTo(seg.x1, seg.y1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (style === 'titan_wall') {
+      // Heavy concentric breach cracks + fierce horizontal eye flash
+      this.renderDeathCracks(ctx, primary, 0.96, 2.2, 1);
+      ctx.save();
+      ctx.strokeStyle = secondary;
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 92 + (step % 2) * 12, 0, TWO_PI);
+      ctx.stroke();
+      ctx.fillStyle = secondary;
+      ctx.beginPath();
+      ctx.ellipse(ARENA_WIDTH * 0.5 - 26, 260, 22, 6, 0.14, 0, TWO_PI);
+      ctx.ellipse(ARENA_WIDTH * 0.5 + 26, 260, 22, 6, -0.14, 0, TWO_PI);
+      ctx.fill();
+      ctx.restore();
+    } else if (style === 'shai_hulud') {
+      // Ringed worm aperture teeth
+      ctx.save();
+      ctx.strokeStyle = primary;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 134 + (step % 2) * 8, 0, TWO_PI);
+      ctx.stroke();
+      ctx.fillStyle = secondary;
+      ctx.beginPath();
+      for (let ti = 0; ti < 24; ti++) {
+        const a = (ti / 24) * TWO_PI + step * 0.05;
+        ctx.moveTo(ix + Math.cos(a - 0.09) * 130, iy + Math.sin(a - 0.09) * 130);
+        ctx.lineTo(ix + Math.cos(a) * 66, iy + Math.sin(a) * 66);
+        ctx.lineTo(ix + Math.cos(a + 0.09) * 130, iy + Math.sin(a + 0.09) * 130);
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // Crisp double-diamond optical cross for cosmic styles
+      this.renderStarFlare(ctx, ix, iy, 330, 14, secondary, angle + jitter);
+      this.renderStarFlare(ctx, ix, iy, 235, 9, primary, angle + 0.39 - jitter);
+    }
+  }
+
   public renderScreenOverlay(ctx: CanvasRenderingContext2D, d: DeathRenderContext) {
     const { t, ix, iy, px, py, killerBall, reducedMotion } = d;
     const pal = this.palette;
     const style = this.style;
+    const step = Math.floor(t * 28);
 
     // BEAT 0: ANTICIPATION HITSTOP FREEZE (0.00s – 0.09s)
     if (!reducedMotion && d.deathMomentActive && t < DEATH_BEAT_HITSTOP) {
-      const lineP = clamp(t / (DEATH_BEAT_HITSTOP * 0.72), 0, 1);
+      const lineP = clamp(t / (DEATH_BEAT_HITSTOP * 0.78), 0, 1);
+
+      // Subtle inward vacuum vignette tightening focus toward impact
+      const vac = ctx.createRadialGradient(ix, iy, 18, ix, iy, 420 - lineP * 120);
+      vac.addColorStop(0, 'rgba(0,0,0,0)');
+      vac.addColorStop(1, `rgba(6, 8, 18, ${(lineP * 0.36).toFixed(3)})`);
+      ctx.fillStyle = vac;
+      ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+      // Contracting thin vacuum ring pulling energy into the collision
+      ctx.save();
+      ctx.strokeStyle = pal.primary;
+      ctx.globalAlpha = 0.65 * lineP;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 108 - lineP * 78, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.globalAlpha = 0.55 * lineP;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 68 - lineP * 48, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+
       if (style === 'shai_hulud') {
         for (let r = 0; r < 3; r++) {
           ctx.strokeStyle = r === 0 ? pal.primary : pal.gold;
@@ -2966,136 +3224,170 @@ export class DeathRenderer {
 
     // BEAT 1: STARK WHITE IMPACT FLASH
     if (!reducedMotion && d.deathMomentActive && t < DEATH_BEAT_WHITE) {
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = '#FAF9F6';
       ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
       if (style === 'prism_cascade') {
-        ctx.globalAlpha = 0.52;
+        ctx.globalAlpha = 0.58;
         for (let i = 0; i < this.prismSlices.length; i++) {
           const sl = this.prismSlices[i];
           ctx.fillStyle = sl.color;
-          ctx.fillRect(sl.shift * 0.6, sl.offset, ARENA_WIDTH, sl.height);
+          ctx.fillRect(sl.shift * 0.65, sl.offset, ARENA_WIDTH, sl.height);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, sl.offset, ARENA_WIDTH, 1.5);
         }
         ctx.globalAlpha = 1;
       } else if (style === 'eclipse_bloom') {
         ctx.fillStyle = pal.deep;
         ctx.beginPath();
-        ctx.arc(ix, iy, 70, 0, TWO_PI);
+        ctx.arc(ix, iy, 74, 0, TWO_PI);
         ctx.fill();
         ctx.strokeStyle = pal.gold;
         ctx.lineWidth = 5;
         ctx.stroke();
+        this.renderDeathSpeedLines(ctx, ix, iy, 'accent', 0.35);
       } else {
-        this.renderDeathSpeedLines(ctx, ix, iy, 'lingering', 0.45);
-        this.renderDeathSlashArc(ctx, ix, iy, d.slashAngle, 960, 26, pal.deep, 1);
-        this.renderDeathSlashArc(ctx, ix, iy, d.slashAngle, 960, 7, pal.primary, 1);
-        this.renderDeathCracks(ctx, pal.deep, 0.9, 1.4, 0.72);
+        this.renderDeathSpeedLines(ctx, ix, iy, 'lingering', 0.42);
+        this.renderStyleImpactMark(ctx, style, ix, iy, d.slashAngle, pal.deep, pal.primary, step);
+        this.renderDeathCracks(ctx, pal.deep, 0.85, 1.35, 0.78);
       }
-      ctx.fillStyle = pal.deep;
+
+      // Crisp shock ring + elongated smear silhouettes
+      ctx.strokeStyle = pal.primary;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.arc(px, py, PLAYER_RADIUS * 1.16, 0, TWO_PI);
-      ctx.fill();
+      ctx.arc(ix, iy, 46, 0, TWO_PI);
+      ctx.stroke();
+
+      this.renderSmearDisc(ctx, px, py, PLAYER_RADIUS * 1.18, d.slashAngle, 1.55, pal.deep);
       if (killerBall) {
-        ctx.fillStyle = pal.primary;
-        ctx.beginPath();
-        ctx.arc(killerBall.x, killerBall.y, killerBall.radius * 1.2, 0, TWO_PI);
-        ctx.fill();
+        this.renderSmearDisc(
+          ctx,
+          killerBall.x,
+          killerBall.y,
+          killerBall.radius * 1.2,
+          d.slashAngle + Math.PI,
+          1.45,
+          pal.primary,
+        );
       }
       return;
     }
 
-    // BEAT 2: COSMIC VOID INVERTED IMPACT FRAME
+    // BEAT 2: COSMIC VOID INVERTED IMPACT FRAME (with stepped "on 2s" crackle)
     if (!reducedMotion && d.deathMomentActive && t < DEATH_BEAT_BLACK) {
-      ctx.fillStyle = pal.deep;
+      const beatNorm = (t - DEATH_BEAT_WHITE) / (DEATH_BEAT_BLACK - DEATH_BEAT_WHITE);
+      const midFlash = beatNorm > 0.44 && beatNorm < 0.54;
+      ctx.fillStyle = midFlash ? '#111428' : pal.deep;
       ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-      if (style === 'shai_hulud') {
-        ctx.strokeStyle = pal.primary;
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.arc(ix, iy, 128, 0, TWO_PI);
-        ctx.stroke();
-        ctx.fillStyle = '#FEF3C7';
-        ctx.beginPath();
-        for (let ti = 0; ti < 28; ti++) {
-          const a = (ti / 28) * TWO_PI;
-          ctx.moveTo(ix + Math.cos(a - 0.08) * 124, iy + Math.sin(a - 0.08) * 124);
-          ctx.lineTo(ix + Math.cos(a) * 66, iy + Math.sin(a) * 66);
-          ctx.lineTo(ix + Math.cos(a + 0.08) * 124, iy + Math.sin(a + 0.08) * 124);
-          ctx.closePath();
-        }
-        ctx.fill();
-        this.renderDeathSpeedLines(ctx, ix, iy, 'dark', 0.85);
-      } else if (style === 'prism_cascade') {
-        this.renderCosmicBackdrop(ctx, ix, iy, 0.45, d.cosmicTime, reducedMotion);
+
+      this.renderHalftoneBurst(ctx, ix, iy, 120, 460, 0.24);
+
+      if (style === 'prism_cascade') {
+        this.renderCosmicBackdrop(ctx, ix, iy, 0.5, d.cosmicTime, reducedMotion);
         for (let i = 0; i < this.prismSlices.length; i++) {
           const sl = this.prismSlices[i];
+          const shiftMult = step % 2 === 0 ? 1.45 : -0.9;
           ctx.fillStyle = sl.color;
-          ctx.globalAlpha = 0.28;
-          ctx.fillRect(sl.shift * 1.4, sl.offset, ARENA_WIDTH, sl.height - 6);
-          ctx.globalAlpha = 0.9;
+          ctx.globalAlpha = 0.34;
+          ctx.fillRect(sl.shift * shiftMult, sl.offset, ARENA_WIDTH, sl.height - 5);
+          ctx.globalAlpha = 0.92;
           ctx.fillRect(0, sl.offset, ARENA_WIDTH, 2);
         }
         ctx.globalAlpha = 1;
       } else {
-        this.renderDeathSpeedLines(ctx, ix, iy, 'dark', 0.95);
-        this.renderStarFlare(ctx, ix, iy, 320, 14, '#FFFFFF', d.slashAngle);
-        this.renderStarFlare(ctx, ix, iy, 225, 8, pal.secondary, d.slashAngle + 0.39);
-        this.renderStarFlare(ctx, ix, iy, 160, 6, pal.primary, d.slashAngle + 0.78);
-        this.renderDeathCracks(ctx, '#FFFFFF', 0.95, 1.5, 1);
+        this.renderDeathSpeedLines(ctx, ix, iy, 'dark', 0.94);
+        this.renderStyleImpactMark(ctx, style, ix, iy, d.slashAngle, pal.primary, '#FFFFFF', step);
+        this.renderDeathCracks(ctx, '#FFFFFF', 0.92, step % 2 === 0 ? 1.55 : 1.15, 1);
       }
 
-      ctx.fillStyle = pal.secondary;
-      ctx.beginPath();
-      ctx.arc(px + 5, py - 3, PLAYER_RADIUS * 1.28, 0, TWO_PI);
-      ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(px, py, PLAYER_RADIUS * 1.2, 0, TWO_PI);
-      ctx.fill();
+      if (this.sprites.whiteBloomCanvas) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = 0.55;
+        ctx.drawImage(this.sprites.whiteBloomCanvas, ix - 135, iy - 135, 270, 270);
+        ctx.restore();
+      }
+
+      // Chromatic echo + stretched white silhouette
+      this.renderSmearDisc(ctx, px + 6, py - 3, PLAYER_RADIUS * 1.26, d.slashAngle, 1.45, pal.secondary);
+      this.renderSmearDisc(ctx, px - 4, py + 3, PLAYER_RADIUS * 1.18, d.slashAngle, 1.35, pal.primary);
+      this.renderSmearDisc(ctx, px, py, PLAYER_RADIUS * 1.2, d.slashAngle, 1.4, '#FFFFFF');
 
       if (killerBall) {
-        ctx.fillStyle = pal.primary;
-        ctx.beginPath();
-        ctx.arc(killerBall.x - 5, killerBall.y + 3, killerBall.radius * 1.38, 0, TWO_PI);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(killerBall.x, killerBall.y, killerBall.radius * 1.22, 0, TWO_PI);
-        ctx.fill();
+        this.renderSmearDisc(
+          ctx,
+          killerBall.x - 6,
+          killerBall.y + 3,
+          killerBall.radius * 1.34,
+          d.slashAngle,
+          1.35,
+          pal.primary,
+        );
+        this.renderSmearDisc(
+          ctx,
+          killerBall.x,
+          killerBall.y,
+          killerBall.radius * 1.2,
+          d.slashAngle,
+          1.28,
+          '#FFFFFF',
+        );
       }
+
+      // Paired shockwave rings
       ctx.strokeStyle = pal.gold;
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.8;
       ctx.beginPath();
-      ctx.arc(ix, iy, 62, 0, TWO_PI);
+      ctx.arc(ix, iy, 58 + beatNorm * 58, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 36 + beatNorm * 124, 0, TWO_PI);
       ctx.stroke();
       return;
     }
 
-    // BEAT 3: PALETTE-PRIMARY SNAP FRAME
+    // BEAT 3: PALETTE-PRIMARY POSTER SNAP FRAME
     if (!reducedMotion && d.deathMomentActive && t < DEATH_BEAT_CRIMSON) {
       ctx.fillStyle = pal.primary;
       ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-      this.renderDeathSpeedLines(ctx, ix, iy, 'accent', 0.94);
-      this.renderStarFlare(ctx, ix, iy, 285, 16, pal.deep, d.slashAngle + 0.18);
-      this.renderDeathCracks(ctx, pal.deep, 1, 1.85, 1);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(px, py, PLAYER_RADIUS * 1.15, 0, TWO_PI);
-      ctx.fill();
+      this.renderHalftoneBurst(ctx, ix, iy, 75, 420, 0.34);
+      this.renderDeathSpeedLines(ctx, ix, iy, 'accent', 0.92);
+      this.renderStyleImpactMark(ctx, style, ix, iy, d.slashAngle, pal.deep, '#FFFFFF', step);
+      this.renderDeathCracks(ctx, pal.deep, 0.95, 1.8, 1);
+
+      this.renderSmearDisc(ctx, px, py, PLAYER_RADIUS * 1.15, d.slashAngle, 1.25, '#FFFFFF');
       if (killerBall) {
         ctx.fillStyle = pal.deep;
         ctx.beginPath();
         ctx.arc(killerBall.x, killerBall.y, killerBall.radius * 1.32, 0, TWO_PI);
         ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
       }
       return;
     }
 
-    // BEAT 4: NEGATIVE FLASH
+    // BEAT 4: SOFTENED NEGATIVE EXIT FLASH
     if (!reducedMotion && d.deathMomentActive && t < DEATH_BEAT_NEGATIVE) {
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = '#F5F6FA';
       ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-      this.renderDeathCracks(ctx, pal.deep, 1, 2.1, 1);
-      this.renderStarFlare(ctx, ix, iy, 190, 8, pal.accent, d.slashAngle);
+      const edgeTint = ctx.createRadialGradient(ix, iy, 60, ix, iy, 520);
+      edgeTint.addColorStop(0, 'rgba(255,255,255,0)');
+      edgeTint.addColorStop(1, `${pal.tintRgba}0.38)`);
+      ctx.fillStyle = edgeTint;
+      ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+      this.renderDeathCracks(ctx, pal.deep, 0.88, 1.8, 1);
+      this.renderStarFlare(ctx, ix, iy, 210, 9, pal.accent, d.slashAngle + 0.08);
+      ctx.strokeStyle = pal.primary;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 128, 0, TWO_PI);
+      ctx.stroke();
       ctx.fillStyle = pal.deep;
       ctx.beginPath();
       ctx.arc(px, py, PLAYER_RADIUS, 0, TWO_PI);
@@ -3105,28 +3397,153 @@ export class DeathRenderer {
 
     this.ensureScreenGrads(ctx, iy);
 
-    // BEAT 5 & 6: LIVING AFTERMATH + ANAMORPHIC FLARE + FILM GRAIN + LETTERBOX
+    // BEAT 5 & 6: LIVING AFTERMATH + VOLUMETRIC BLOOM + LIGHT LEAK + BOKEH + ANAMORPHIC FLARE
     if (!reducedMotion && d.deathMomentActive) {
-      const lingerFade = clamp(1 - (t - DEATH_BEAT_NEGATIVE) / 1.15, 0.08, 1);
+      const age = t - DEATH_BEAT_NEGATIVE;
+      const lingerFade = clamp(1 - age / 1.25, 0.08, 1);
+
       if (
         style !== 'crimson_moon' &&
         style !== 'crimson_pole' &&
         style !== 'domain_shrine' &&
         style !== 'titan_wall'
       ) {
-        this.renderDeathSpeedLines(ctx, ix, iy, 'lingering', lingerFade * 0.24);
+        this.renderDeathSpeedLines(ctx, ix, iy, 'lingering', lingerFade * 0.22);
       }
 
-      if (this.flareGrad) {
-        const flareAlpha = clamp(1 - (t - DEATH_BEAT_NEGATIVE) / 1.85, 0.12, 0.55);
+      // Soft optical bloom centered on the impact point
+      if (this.sprites.whiteBloomCanvas) {
+        const bloomSize = 210 + (1 - lingerFade) * 90;
+        const bloomAlpha = 0.14 + lingerFade * 0.42;
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        ctx.globalAlpha = flareAlpha * 0.55;
-        ctx.fillStyle = this.flareGrad;
-        ctx.fillRect(0, iy - 2.2, ARENA_WIDTH, 4.4);
+        ctx.globalAlpha = bloomAlpha;
+        ctx.drawImage(
+          this.sprites.whiteBloomCanvas,
+          ix - bloomSize * 0.5,
+          iy - bloomSize * 0.5,
+          bloomSize,
+          bloomSize,
+        );
         ctx.restore();
       }
 
+      // Gentle breathing corner light leak tied to active palette
+      const leakPulse = 0.72 + Math.sin(age * 0.9) * 0.28;
+      const leakGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, 380);
+      leakGrad.addColorStop(0, `${pal.tintRgba}${(0.22 * leakPulse).toFixed(3)})`);
+      leakGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = leakGrad;
+      ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+      ctx.restore();
+
+      // Multi-layered anamorphic lens flare (wide palette wash + crisp filament core)
+      if (this.flareGrad) {
+        const flareAlpha = clamp(1 - age / 2.1, 0.16, 0.62);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = flareAlpha * 0.3;
+        ctx.fillStyle = this.flareGrad;
+        ctx.fillRect(0, iy - 12, ARENA_WIDTH, 24);
+        ctx.globalAlpha = flareAlpha * 0.62;
+        ctx.fillRect(0, iy - 2.2, ARENA_WIDTH, 4.4);
+        ctx.globalAlpha = flareAlpha * 0.75;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(ix - 110, iy - 0.7, 220, 1.4);
+        ctx.restore();
+      }
+
+      // Juicy expanding white-crest shock ring right as aftermath opens
+      if (age < 0.85) {
+        const sp = age / 0.85;
+        const se = 1 - Math.pow(1 - sp, 3.6);
+        const sAlpha = (1 - sp) * (1 - sp);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = sAlpha * 0.85;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(0.8, 5.5 * (1 - sp));
+        ctx.beginPath();
+        ctx.arc(ix, iy, 18 + se * 380, 0, TWO_PI);
+        ctx.stroke();
+        ctx.globalAlpha = sAlpha * 0.65;
+        ctx.strokeStyle = pal.gold;
+        ctx.lineWidth = Math.max(0.8, 3.2 * (1 - sp));
+        ctx.beginPath();
+        ctx.arc(ix, iy, 8 + se * 305, 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Rotating precision reticle ticks that smoothly snap around the impact
+      const tickIn = 1 - Math.pow(1 - clamp(age / 0.45, 0, 1), 3);
+      const tickR = 68 - tickIn * 36 + Math.sin(age * 1.4) * 2;
+      const tickAlpha = clamp(1 - age / 2.6, 0.22, 0.72) * tickIn;
+      if (tickAlpha > 0.04) {
+        ctx.save();
+        ctx.translate(ix, iy);
+        ctx.rotate(d.slashAngle + (1 - tickIn) * 0.9);
+        ctx.globalAlpha = tickAlpha;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.4;
+        for (let k = 0; k < 4; k++) {
+          const ang = (k * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(ang) * tickR, Math.sin(ang) * tickR);
+          ctx.lineTo(Math.cos(ang) * (tickR + 8), Math.sin(ang) * (tickR + 8));
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Curved luminous spark ribbons bursting out with fast snap + dreamy slow-mo drag
+      const ribbonFade = clamp(1 - (age - 0.55) / 1.05, 0, 1);
+      if (ribbonFade > 0.02) {
+        const ribCols = [pal.primary, pal.secondary, pal.gold, '#FFFFFF'];
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.lineCap = 'round';
+        for (let i = 0; i < this.sparkRibbons.length; i++) {
+          const rb = this.sparkRibbons[i];
+          const lt = age - rb.delay;
+          if (lt <= 0) continue;
+          const slowT = 0.24 * (1 - Math.exp(-lt * 4.5)) + lt * 0.095;
+          const headD = (rb.speed / rb.drag) * (1 - Math.exp(-rb.drag * slowT * 2.2));
+          const tailSlow = Math.max(0, slowT - rb.tailLen * (1 - lt * 0.28));
+          const tailD = (rb.speed / rb.drag) * (1 - Math.exp(-rb.drag * tailSlow * 2.2));
+          const midD = (headD + tailD) * 0.5;
+          const headAng = rb.angle + rb.curl * slowT * 1.4;
+          const tailAng = rb.angle + rb.curl * tailSlow * 1.4;
+          const midAng = (headAng + tailAng) * 0.5 + rb.curl * 0.08;
+          const hx = ix + Math.cos(headAng) * headD;
+          const hy = iy + Math.sin(headAng) * headD;
+          const mx = ix + Math.cos(midAng) * midD;
+          const my = iy + Math.sin(midAng) * midD;
+          const tx = ix + Math.cos(tailAng) * tailD;
+          const ty = iy + Math.sin(tailAng) * tailD;
+          const alpha = ribbonFade * clamp(1 - lt / 1.65, 0, 1);
+          if (alpha <= 0.03) continue;
+
+          ctx.globalAlpha = alpha * 0.72;
+          ctx.strokeStyle = ribCols[rb.tone];
+          ctx.lineWidth = rb.width * (0.5 + alpha * 0.85);
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.quadraticCurveTo(mx, my, hx, hy);
+          ctx.stroke();
+
+          ctx.globalAlpha = alpha * 0.96;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(hx, hy, rb.width * 0.65, 0, TWO_PI);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Soft circular bokeh motes & subtle diamond glints
       if (
         style !== 'shai_hulud' &&
         style !== 'crimson_moon' &&
@@ -3134,33 +3551,82 @@ export class DeathRenderer {
         style !== 'titan_wall'
       ) {
         const emberPalette = [pal.primary, pal.secondary, pal.gold, '#FFFFFF'];
-        const age = t - DEATH_BEAT_NEGATIVE;
+        const moteSprite = this.sprites.softMoteCanvas;
         ctx.save();
+        ctx.globalCompositeOperation = 'screen';
         for (let i = 0; i < this.embers.length; i++) {
           const em = this.embers[i];
+          const depth = 0.65 + (i % 3) * 0.35;
           const ex =
-            (((em.x + em.vx * age + Math.sin(age * 1.2 + em.phase) * 14) % ARENA_WIDTH) +
+            (((em.x + em.vx * age * depth + Math.sin(age * 0.95 + em.phase) * 16) % ARENA_WIDTH) +
               ARENA_WIDTH) %
             ARENA_WIDTH;
-          const ey = (((em.y + em.vy * age) % ARENA_HEIGHT) + ARENA_HEIGHT) % ARENA_HEIGHT;
-          ctx.globalAlpha = Math.max(0.14, 0.42 + Math.sin(age * 2.3 + em.phase) * 0.26);
-          ctx.fillStyle = emberPalette[em.tone];
-          ctx.save();
-          ctx.translate(ex, ey);
-          ctx.rotate(age * 0.8 + em.phase);
-          ctx.fillRect(-em.size * 0.5, -em.size * 0.5, em.size, em.size);
-          ctx.restore();
+          const ey = (((em.y + em.vy * age * depth) % ARENA_HEIGHT) + ARENA_HEIGHT) % ARENA_HEIGHT;
+          const tw = 0.5 + 0.5 * Math.sin(age * 2.1 + em.phase);
+          if (moteSprite && i % 3 !== 0) {
+            const sz = em.size * (3.6 + depth * 2.2);
+            ctx.globalAlpha = (0.18 + tw * 0.32) * (depth > 1 ? 0.85 : 0.65);
+            ctx.drawImage(moteSprite, ex - sz * 0.5, ey - sz * 0.5, sz, sz);
+          } else {
+            ctx.globalAlpha = 0.35 + tw * 0.45;
+            ctx.fillStyle = emberPalette[em.tone];
+            const s = em.size * 0.9;
+            ctx.save();
+            ctx.translate(ex, ey);
+            ctx.rotate(Math.PI * 0.25 + age * 0.45 + em.phase);
+            ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
+            ctx.restore();
+          }
         }
+        ctx.restore();
+      }
+
+      // Staggered 4-point crystal glint twinkles
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < this.twinkles.length; i++) {
+        const tw = this.twinkles[i];
+        const lt = age - tw.delay;
+        if (lt <= 0) continue;
+        const phase = (lt % tw.period) / tw.period;
+        const pop = Math.sin(phase * Math.PI);
+        if (pop <= 0.14) continue;
+        const sz = tw.size * Math.pow(pop, 0.72);
+        ctx.globalAlpha = Math.pow(pop, 1.35) * 0.92;
+        this.renderStarFlare(ctx, tw.x, tw.y, sz, sz * 0.12, tw.gold ? pal.gold : '#FFFFFF', tw.rot);
+      }
+      ctx.restore();
+
+      // Silky diagonal holographic light sheen sweeping across the scene
+      if (age > 0.12 && age < 0.88) {
+        const sp = (age - 0.12) / 0.76;
+        const sx = -260 + sp * (ARENA_WIDTH + 520);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.translate(sx, ARENA_HEIGHT * 0.5);
+        ctx.rotate(0.32);
+        const sheen = ctx.createLinearGradient(-110, 0, 110, 0);
+        sheen.addColorStop(0, 'rgba(255,255,255,0)');
+        sheen.addColorStop(0.32, `${pal.tintRgba}0.16)`);
+        sheen.addColorStop(0.5, 'rgba(255,255,255,0.28)');
+        sheen.addColorStop(0.68, `${pal.tintRgba}0.14)`);
+        sheen.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = sheen;
+        ctx.fillRect(-110, -ARENA_HEIGHT, 220, ARENA_HEIGHT * 2);
         ctx.restore();
       }
     }
 
+    // Subtle organic drifting film grain
     const grain = this.sprites.getFilmGrainPattern();
     if (grain) {
+      const gx = reducedMotion ? 0 : ((step * 19) % 128);
+      const gy = reducedMotion ? 0 : ((step * 31) % 128);
       ctx.save();
-      ctx.globalAlpha = 0.045;
+      ctx.globalAlpha = 0.042;
+      ctx.translate(-gx, -gy);
       ctx.fillStyle = grain;
-      ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+      ctx.fillRect(gx, gy, ARENA_WIDTH, ARENA_HEIGHT);
       ctx.restore();
     }
 
@@ -3179,36 +3645,113 @@ export class DeathRenderer {
       return;
     }
 
-    // Theatrical letterbox bars
+    // Theatrical dark-glass letterbox bars with subtle depth gradient
     const barProgress = reducedMotion ? 1 : 1 - Math.pow(1 - clamp((t - 0.5) / 0.34, 0, 1), 4);
-    const barHeightTop = Math.round(42 * barProgress);
-    const barHeightBottom = Math.round(84 * barProgress);
-    ctx.fillStyle = '#050712';
-    ctx.fillRect(0, 0, ARENA_WIDTH, barHeightTop);
-    ctx.fillRect(0, ARENA_HEIGHT - barHeightBottom, ARENA_WIDTH, barHeightBottom);
+    const barHeightTop = Math.round(44 * barProgress);
+    const barHeightBottom = Math.round(88 * barProgress);
 
-    // Spectrum hairline rules
+    const topBarGrad = ctx.createLinearGradient(0, 0, 0, barHeightTop + 14);
+    topBarGrad.addColorStop(0, 'rgba(4, 6, 16, 0.96)');
+    topBarGrad.addColorStop(0.78, 'rgba(5, 7, 18, 0.9)');
+    topBarGrad.addColorStop(1, 'rgba(5, 7, 18, 0)');
+    ctx.fillStyle = topBarGrad;
+    ctx.fillRect(0, 0, ARENA_WIDTH, barHeightTop + 14);
+
+    const botBarGrad = ctx.createLinearGradient(0, ARENA_HEIGHT - barHeightBottom - 16, 0, ARENA_HEIGHT);
+    botBarGrad.addColorStop(0, 'rgba(5, 7, 18, 0)');
+    botBarGrad.addColorStop(0.18, 'rgba(5, 7, 18, 0.92)');
+    botBarGrad.addColorStop(1, 'rgba(4, 6, 16, 0.98)');
+    ctx.fillStyle = botBarGrad;
+    ctx.fillRect(0, ARENA_HEIGHT - barHeightBottom - 16, ARENA_WIDTH, barHeightBottom + 16);
+
+    // Spectrum hairline rules with delicate soft glow & travelling comet glints
     if (this.ruleGrad) {
       const ruleP = reducedMotion ? 1 : 1 - Math.pow(1 - clamp((t - 0.62) / 0.45, 0, 1), 3);
       const ruleHalfW = ARENA_WIDTH * 0.5 * ruleP;
+      const cx = ARENA_WIDTH * 0.5;
+      ctx.save();
       ctx.fillStyle = this.ruleGrad;
-      ctx.fillRect(ARENA_WIDTH * 0.5 - ruleHalfW, barHeightTop - 1.5, ruleHalfW * 2, 1.5);
-      ctx.fillRect(ARENA_WIDTH * 0.5 - ruleHalfW, ARENA_HEIGHT - barHeightBottom, ruleHalfW * 2, 1.5);
+      ctx.globalAlpha = 0.28;
+      ctx.fillRect(cx - ruleHalfW, barHeightTop - 3, ruleHalfW * 2, 4.5);
+      ctx.fillRect(cx - ruleHalfW, ARENA_HEIGHT - barHeightBottom - 1.5, ruleHalfW * 2, 4.5);
+      ctx.globalAlpha = 0.96;
+      ctx.fillRect(cx - ruleHalfW, barHeightTop - 1.5, ruleHalfW * 2, 1.5);
+      ctx.fillRect(cx - ruleHalfW, ARENA_HEIGHT - barHeightBottom, ruleHalfW * 2, 1.5);
+
+      // Leading white spark tips while rules draw outward
+      if (!reducedMotion && ruleP > 0.04 && ruleP < 0.99) {
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.globalAlpha = 0.95;
+        ctx.fillRect(cx + ruleHalfW - 14, barHeightTop - 2, 16, 2.5);
+        ctx.fillRect(cx - ruleHalfW - 2, barHeightTop - 2, 16, 2.5);
+        ctx.fillRect(cx + ruleHalfW - 14, ARENA_HEIGHT - barHeightBottom - 0.5, 16, 2.5);
+        ctx.fillRect(cx - ruleHalfW - 2, ARENA_HEIGHT - barHeightBottom - 0.5, 16, 2.5);
+      } else if (!reducedMotion && t > 1.07) {
+        // Gentle travelling holo bead glinting smoothly across both bars
+        const sweep = ((t - 1.07) * 0.34) % 1;
+        const bx = -40 + sweep * (ARENA_WIDTH + 80);
+        const bead = ctx.createLinearGradient(bx - 48, 0, bx + 48, 0);
+        bead.addColorStop(0, 'rgba(255,255,255,0)');
+        bead.addColorStop(0.5, 'rgba(255,255,255,0.92)');
+        bead.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = bead;
+        ctx.fillRect(bx - 48, barHeightTop - 2, 96, 2.5);
+        ctx.fillRect(ARENA_WIDTH - bx - 48, ARENA_HEIGHT - barHeightBottom - 0.5, 96, 2.5);
+      }
+      ctx.restore();
     }
 
     const topFade = reducedMotion ? 1 : clamp((t - 0.72) / 0.28, 0, 1);
     if (topFade > 0.02) {
       ctx.save();
       ctx.globalAlpha = topFade;
+      // Crisp tiny diamond pip beside title
+      ctx.fillStyle = pal.primary;
+      ctx.translate(22, barHeightTop * 0.5);
+      ctx.rotate(Math.PI * 0.25);
+      ctx.fillRect(-3, -3, 6, 6);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = topFade;
       ctx.font = FONT_DEATH_META;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.8)';
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
       ctx.fillText(
         `SPLITLINE  ·  ${DEATH_STYLE_LABELS[style]}  ·  ${pal.label.toUpperCase()}`,
-        22,
+        34,
         barHeightTop * 0.5,
       );
+      ctx.restore();
+    }
+
+    // Subtle editorial corner registration brackets inside the viewport frame
+    if (topFade > 0.05) {
+      const m = 14;
+      const bLen = 10;
+      const yTop = barHeightTop + m;
+      const yBot = ARENA_HEIGHT - barHeightBottom - m;
+      ctx.save();
+      ctx.globalAlpha = topFade * 0.34;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(m, yTop + bLen);
+      ctx.lineTo(m, yTop);
+      ctx.lineTo(m + bLen, yTop);
+      ctx.moveTo(ARENA_WIDTH - m - bLen, yTop);
+      ctx.lineTo(ARENA_WIDTH - m, yTop);
+      ctx.lineTo(ARENA_WIDTH - m, yTop + bLen);
+      ctx.moveTo(m, yBot - bLen);
+      ctx.lineTo(m, yBot);
+      ctx.lineTo(m + bLen, yBot);
+      ctx.moveTo(ARENA_WIDTH - m - bLen, yBot);
+      ctx.lineTo(ARENA_WIDTH - m, yBot);
+      ctx.lineTo(ARENA_WIDTH - m, yBot - bLen);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -3263,8 +3806,17 @@ export class DeathRenderer {
         eyebrow = d.isNewBest ? 'NEW PERSONAL BEST' : 'OBJECTIVE EXPIRED';
       }
 
+      // Soft warm accent halo for personal bests
+      if (d.isNewBest && this.sprites.whiteBloomCanvas) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = eyebrowFade * 0.16;
+        ctx.drawImage(this.sprites.whiteBloomCanvas, ARENA_WIDTH - 190, centerBottomY - 68, 220, 136);
+        ctx.restore();
+      }
+
       ctx.fillStyle = d.isNewBest ? pal.gold : pal.primary;
-      const accentH = 44 * eyebrowFade;
+      const accentH = 46 * eyebrowFade;
       ctx.fillRect(22, centerBottomY - accentH * 0.5, 3.5, accentH);
 
       ctx.save();
@@ -3273,7 +3825,7 @@ export class DeathRenderer {
       ctx.textBaseline = 'middle';
       ctx.font = FONT_DEATH_META;
       ctx.fillStyle = d.isNewBest ? pal.gold : pal.lineColor;
-      ctx.fillText(eyebrow, 35, centerBottomY - 17);
+      ctx.fillText(eyebrow, 35, centerBottomY - 18);
       ctx.restore();
 
       if (titleFade > 0.02) {
@@ -3284,7 +3836,7 @@ export class DeathRenderer {
         ctx.textBaseline = 'middle';
         ctx.font = FONT_DEATH_TITLE;
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillText(causeTitle, 35, centerBottomY + 3 + slide);
+        ctx.fillText(causeTitle, 35, centerBottomY + 2 + slide);
         ctx.restore();
       }
 
@@ -3299,19 +3851,54 @@ export class DeathRenderer {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = FONT_DEATH_META;
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
         ctx.fillText(parts.join('  ·  '), 35, centerBottomY + 23);
         ctx.restore();
       }
 
+      // Celebratory gold sparkle fountain along the bottom edge for personal bests
+      if (d.isNewBest && !reducedMotion && t > 0.78) {
+        const nbAge = t - 0.78;
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        for (let i = 0; i < 16; i++) {
+          const cycle = ((nbAge * (0.55 + (i % 4) * 0.14) + i * 0.19) % 1.15);
+          const x = ARENA_WIDTH - 24 - (i * 15 + Math.sin(nbAge * 2.2 + i) * 10);
+          const y = ARENA_HEIGHT - barHeightBottom - 2 - cycle * (32 + (i % 3) * 20);
+          const a = Math.sin(clamp(cycle / 1.15, 0, 1) * Math.PI);
+          ctx.globalAlpha = a * 0.9;
+          this.renderStarFlare(ctx, x, y, 4.5 + (i % 3) * 2.2, 0.8, i % 3 === 0 ? '#FFFFFF' : pal.gold, 0);
+        }
+        ctx.restore();
+      }
+
       const displayScore = d.elapsed * scoreP;
+      // Satisfying elastic scale-pop right as the score count-up lands
+      let scoreScale = 1;
+      let scoreFlash = 0;
+      if (!reducedMotion && t >= 1.24 && t <= 1.72) {
+        const lp = (t - 1.24) / 0.48;
+        scoreScale = 1 + Math.sin(lp * Math.PI) * Math.exp(-lp * 2.6) * 0.18;
+        scoreFlash = Math.pow(1 - lp, 2) * 0.45;
+      }
+
+      if (scoreFlash > 0.02 && this.sprites.whiteBloomCanvas) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = scoreFlash;
+        ctx.drawImage(this.sprites.whiteBloomCanvas, ARENA_WIDTH - 150, centerBottomY - 52, 160, 104);
+        ctx.restore();
+      }
+
       ctx.save();
       ctx.globalAlpha = Math.max(eyebrowFade, scoreP);
+      ctx.translate(ARENA_WIDTH - 22, centerBottomY - 1);
+      ctx.scale(scoreScale, scoreScale);
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       ctx.font = FONT_DEATH_SCORE;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(`${displayScore.toFixed(1)}s`, ARENA_WIDTH - 22, centerBottomY - 1);
+      ctx.fillStyle = d.isNewBest ? pal.gold : '#FFFFFF';
+      ctx.fillText(`${displayScore.toFixed(1)}s`, 0, 0);
       ctx.restore();
     }
   }

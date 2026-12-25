@@ -2723,9 +2723,10 @@ export class MouseDashEngine {
     const deathPal = this.deathRenderer.getPalette();
     this.currentDashMode = DASH_NONE;
 
-    // Compute cinematic camera zoom + decaying impact shake during Game Over death sequence
+    // Compute cinematic camera zoom + directional kick + subtle dutch-angle roll during death sequence
     let camActive = false;
     let camZoom = 1;
+    let camRoll = 0;
     let camFocusX = ARENA_WIDTH / 2;
     let camFocusY = ARENA_HEIGHT / 2;
     let shakeX = 0;
@@ -2735,15 +2736,23 @@ export class MouseDashEngine {
       const t = this.deathTimer;
       if (this.deathMomentActive) {
         if (t < DEATH_BEAT_HITSTOP) {
-          camZoom = 1.05 + (t / DEATH_BEAT_HITSTOP) * 0.06;
+          // Slight anticipation pullback then tight snap-in toward impact point
+          const hp = t / DEATH_BEAT_HITSTOP;
+          camZoom = hp < 0.45 ? 1.0 - (hp / 0.45) * 0.015 : 0.985 + ((hp - 0.45) / 0.55) * 0.145;
+          camRoll = Math.sin(this.deathSlashAngle) * 0.012 * hp;
         } else if (t < DEATH_BEAT_NEGATIVE) {
           const p = (t - DEATH_BEAT_HITSTOP) / (DEATH_BEAT_NEGATIVE - DEATH_BEAT_HITSTOP);
-          camZoom = 1.11 + p * 0.14;
+          camZoom = 1.13 + p * 0.15;
+          const rollSign = Math.cos(this.deathSlashAngle) >= 0 ? 1 : -1;
+          camRoll = rollSign * (1 - p * 0.45) * 0.036;
         } else {
           const settleP = clamp((t - DEATH_BEAT_NEGATIVE) / 1.9, 0, 1);
           const eased = 1 - Math.pow(1 - settleP, 3);
-          const breathe = Math.sin((t - DEATH_BEAT_NEGATIVE) * 0.9) * 0.008;
-          camZoom = 1.25 - eased * 0.15 + breathe;
+          const breathe = Math.sin((t - DEATH_BEAT_NEGATIVE) * 0.85) * 0.008;
+          camZoom = 1.28 - eased * 0.18 + breathe;
+          const rollDecay = Math.pow(1 - clamp((t - DEATH_BEAT_NEGATIVE) / 0.78, 0, 1), 3);
+          const rollSign = Math.cos(this.deathSlashAngle) >= 0 ? 1 : -1;
+          camRoll = rollSign * rollDecay * 0.02;
         }
       } else {
         camZoom = 1.04;
@@ -2761,14 +2770,23 @@ export class MouseDashEngine {
       camFocusX = clamp(focusTargetX, halfW, ARENA_WIDTH - halfW);
       camFocusY = clamp(focusTargetY, halfH, ARENA_HEIGHT - halfH);
 
-      if (this.deathMomentActive && t >= DEATH_BEAT_HITSTOP && t < 1.05) {
+      if (this.deathMomentActive && t >= DEATH_BEAT_HITSTOP && t < 1.15) {
         const st = t - DEATH_BEAT_HITSTOP;
-        const norm = st / (1.05 - DEATH_BEAT_HITSTOP);
-        const amp = Math.pow(1 - norm, 2.2) * (t < DEATH_BEAT_NEGATIVE ? 22 : 12);
-        shakeX = Math.sin(st * 175 + 1.1) * amp;
-        shakeY = Math.cos(st * 215 + 0.6) * amp;
+        const norm = st / (1.15 - DEATH_BEAT_HITSTOP);
+        const amp = Math.pow(1 - norm, 2.3) * (t < DEATH_BEAT_NEGATIVE ? 24 : 11);
+        const kick = Math.exp(-st * 16) * 14;
+        const kickX = -Math.cos(this.deathSlashAngle) * kick;
+        const kickY = -Math.sin(this.deathSlashAngle) * kick;
+        shakeX = kickX + Math.sin(st * 185 + 1.1) * amp + Math.sin(st * 73) * amp * 0.35;
+        shakeY = kickY + Math.cos(st * 225 + 0.6) * amp + Math.cos(st * 89) * amp * 0.35;
       }
-      camActive = camZoom > 1.001 || shakeX !== 0 || shakeY !== 0 || this.deathMomentActive;
+      camActive =
+        camZoom > 1.001 ||
+        camZoom < 0.999 ||
+        Math.abs(camRoll) > 0.0005 ||
+        shakeX !== 0 ||
+        shakeY !== 0 ||
+        this.deathMomentActive;
     }
 
     if (camActive) {
@@ -2777,13 +2795,17 @@ export class MouseDashEngine {
       ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
 
       ctx.save();
-      const overscan = Math.abs(shakeX) > 0.1 || Math.abs(shakeY) > 0.1 ? 1.06 : 1;
-      const totalZoom = camZoom * overscan;
+      const overscan =
+        Math.abs(shakeX) > 0.1 || Math.abs(shakeY) > 0.1 || Math.abs(camRoll) > 0.001 ? 1.08 : 1;
+      const totalZoom = Math.max(1, camZoom * overscan);
       const halfW = ARENA_WIDTH / (2 * totalZoom);
       const halfH = ARENA_HEIGHT / (2 * totalZoom);
       const safeFx = clamp(camFocusX, halfW, ARENA_WIDTH - halfW);
       const safeFy = clamp(camFocusY, halfH, ARENA_HEIGHT - halfH);
       ctx.translate(ARENA_WIDTH / 2 + shakeX, ARENA_HEIGHT / 2 + shakeY);
+      if (Math.abs(camRoll) > 0.0005) {
+        ctx.rotate(camRoll);
+      }
       ctx.scale(totalZoom, totalZoom);
       ctx.translate(-safeFx, -safeFy);
     }
