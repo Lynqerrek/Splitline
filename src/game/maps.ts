@@ -345,28 +345,39 @@ export function generateProceduralMap(
   };
 }
 
-function closestPointOnSegment(
+// Scratch scalars avoid allocating { x, y, distSq } objects on every edge × ball × frame
+let _segX = 0;
+let _segY = 0;
+let _segDistSq = 0;
+
+function closestPointOnSegmentFast(
   px: number,
   py: number,
   ax: number,
   ay: number,
   bx: number,
   by: number,
-): { x: number; y: number; distSq: number } {
+): void {
   const abx = bx - ax;
   const aby = by - ay;
   const lenSq = abx * abx + aby * aby;
   if (lenSq < 1e-6) {
+    _segX = ax;
+    _segY = ay;
     const dx = px - ax;
     const dy = py - ay;
-    return { x: ax, y: ay, distSq: dx * dx + dy * dy };
+    _segDistSq = dx * dx + dy * dy;
+    return;
   }
-  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  const tRaw = ((px - ax) * abx + (py - ay) * aby) / lenSq;
+  const t = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
   const cx = ax + abx * t;
   const cy = ay + aby * t;
+  _segX = cx;
+  _segY = cy;
   const dx = px - cx;
   const dy = py - cy;
-  return { x: cx, y: cy, distSq: dx * dx + dy * dy };
+  _segDistSq = dx * dx + dy * dy;
 }
 
 function pointInTriangle(
@@ -382,110 +393,182 @@ function pointInTriangle(
   return !(hasNeg && hasPos);
 }
 
-function resolveCircleRect(
-  x: number,
-  y: number,
-  r: number,
-  rect: WallRect,
-): CircleCollisionResult | null {
-  const closestX = Math.max(rect.x, Math.min(x, rect.x + rect.w));
-  const closestY = Math.max(rect.y, Math.min(y, rect.y + rect.h));
-  const dx = x - closestX;
-  const dy = y - closestY;
-  const distSq = dx * dx + dy * dy;
-
-  if (distSq >= r * r) return null;
-
-  if (distSq > 1e-6) {
-    const dist = Math.sqrt(distSq);
-    const nx = dx / dist;
-    const ny = dy / dist;
-    return {
-      x: closestX + nx * r,
-      y: closestY + ny * r,
-      hit: true,
-      nx,
-      ny,
-    };
-  }
-
-  // Center is inside rect — push out via shortest axis
-  const leftPen = x - rect.x;
-  const rightPen = rect.x + rect.w - x;
-  const topPen = y - rect.y;
-  const bottomPen = rect.y + rect.h - y;
-  const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
-
-  if (minPen === leftPen) return { x: rect.x - r, y, hit: true, nx: -1, ny: 0 };
-  if (minPen === rightPen) return { x: rect.x + rect.w + r, y, hit: true, nx: 1, ny: 0 };
-  if (minPen === topPen) return { x, y: rect.y - r, hit: true, nx: 0, ny: -1 };
-  return { x, y: rect.y + rect.h + r, hit: true, nx: 0, ny: 1 };
+// Fast triangle AABB reject cache (weak-keyed by map object to preserve public WallTriangle interface)
+interface TriangleBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
+const triBoundsCache = new WeakMap<ProceduralMap, TriangleBounds[]>();
 
-function resolveCircleTriangle(
-  x: number,
-  y: number,
-  r: number,
-  tri: WallTriangle,
-): CircleCollisionResult | null {
-  const e1 = closestPointOnSegment(x, y, tri.ax, tri.ay, tri.bx, tri.by);
-  const e2 = closestPointOnSegment(x, y, tri.bx, tri.by, tri.cx, tri.cy);
-  const e3 = closestPointOnSegment(x, y, tri.cx, tri.cy, tri.ax, tri.ay);
-
-  let best = e1;
-  if (e2.distSq < best.distSq) best = e2;
-  if (e3.distSq < best.distSq) best = e3;
-
-  const inside = pointInTriangle(x, y, tri);
-  if (!inside && best.distSq >= r * r) return null;
-
-  const dx = x - best.x;
-  const dy = y - best.y;
-  const dist = Math.sqrt(best.distSq);
-
-  if (inside) {
-    // Push outward through the nearest edge
-    let nx = 0;
-    let ny = -1;
-    if (dist > 1e-5) {
-      nx = -dx / dist;
-      ny = -dy / dist;
-    } else {
-      // Degenerate center right on edge: point toward arena center
-      const cx = MAP_WIDTH / 2 - x;
-      const cy = MAP_HEIGHT / 2 - y;
-      const cl = Math.sqrt(cx * cx + cy * cy) || 1;
-      nx = cx / cl;
-      ny = cy / cl;
+function getTriBounds(map: ProceduralMap): TriangleBounds[] {
+  let cached = triBoundsCache.get(map);
+  if (!cached) {
+    const tris = map.triangles;
+    cached = new Array(tris.length);
+    for (let i = 0; i < tris.length; i++) {
+      const t = tris[i];
+      cached[i] = {
+        minX: Math.min(t.ax, t.bx, t.cx),
+        minY: Math.min(t.ay, t.by, t.cy),
+        maxX: Math.max(t.ax, t.bx, t.cx),
+        maxY: Math.max(t.ay, t.by, t.cy),
+      };
     }
-    return {
-      x: best.x + nx * r,
-      y: best.y + ny * r,
-      hit: true,
-      nx,
-      ny,
-    };
+    triBoundsCache.set(map, cached);
   }
-
-  if (dist > 1e-5) {
-    const nx = dx / dist;
-    const ny = dy / dist;
-    return {
-      x: best.x + nx * r,
-      y: best.y + ny * r,
-      hit: true,
-      nx,
-      ny,
-    };
-  }
-
-  const cx = MAP_WIDTH / 2 - x;
-  const cy = MAP_HEIGHT / 2 - y;
-  const cl = Math.sqrt(cx * cx + cy * cy) || 1;
-  const nx = cx / cl;
-  const ny = cy / cl;
-  return { x: x + nx * r, y: y + ny * r, hit: true, nx, ny };
+  return cached;
 }
+
+export interface Point2DOut {
+  x: number;
+  y: number;
+}
+
+export function resolveCircleMapCollisionInto(
+  startX: number,
+  startY: number,
+  radius: number,
+  map: ProceduralMap,
+  out: CircleCollisionResult,
+): boolean {
+  let x = startX;
+  let y = startY;
+  let hit = false;
+  let nx = 0;
+  let ny = 0;
+  const rSq = radius * radius;
+  const walls = map.walls;
+  const wallCount = walls.length;
+  const tris = map.triangles;
+  const triCount = tris.length;
+  const bounds = triCount > 0 ? getTriBounds(map) : null;
+
+  // Two relaxation passes handle tight corners cleanly
+  for (let pass = 0; pass < 2; pass++) {
+    let passHit = false;
+
+    for (let i = 0; i < wallCount; i++) {
+      const rect = walls[i];
+      const rx = rect.x;
+      const ry = rect.y;
+      const rx2 = rx + rect.w;
+      const ry2 = ry + rect.h;
+      const closestX = x < rx ? rx : x > rx2 ? rx2 : x;
+      const closestY = y < ry ? ry : y > ry2 ? ry2 : y;
+      const dx = x - closestX;
+      const dy = y - closestY;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq >= rSq) continue;
+
+      if (distSq > 1e-6) {
+        const invDist = 1 / Math.sqrt(distSq);
+        nx = dx * invDist;
+        ny = dy * invDist;
+        x = closestX + nx * radius;
+        y = closestY + ny * radius;
+      } else {
+        const leftPen = x - rx;
+        const rightPen = rx2 - x;
+        const topPen = y - ry;
+        const bottomPen = ry2 - y;
+        const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
+        if (minPen === leftPen) {
+          x = rx - radius;
+          nx = -1;
+          ny = 0;
+        } else if (minPen === rightPen) {
+          x = rx2 + radius;
+          nx = 1;
+          ny = 0;
+        } else if (minPen === topPen) {
+          y = ry - radius;
+          nx = 0;
+          ny = -1;
+        } else {
+          y = ry2 + radius;
+          nx = 0;
+          ny = 1;
+        }
+      }
+      hit = true;
+      passHit = true;
+    }
+
+    if (triCount > 0 && bounds) {
+      for (let i = 0; i < triCount; i++) {
+        const b = bounds[i];
+        if (
+          x + radius <= b.minX ||
+          x - radius >= b.maxX ||
+          y + radius <= b.minY ||
+          y - radius >= b.maxY
+        ) {
+          continue;
+        }
+
+        const tri = tris[i];
+        closestPointOnSegmentFast(x, y, tri.ax, tri.ay, tri.bx, tri.by);
+        let bestX = _segX;
+        let bestY = _segY;
+        let bestDistSq = _segDistSq;
+
+        closestPointOnSegmentFast(x, y, tri.bx, tri.by, tri.cx, tri.cy);
+        if (_segDistSq < bestDistSq) {
+          bestX = _segX;
+          bestY = _segY;
+          bestDistSq = _segDistSq;
+        }
+
+        closestPointOnSegmentFast(x, y, tri.cx, tri.cy, tri.ax, tri.ay);
+        if (_segDistSq < bestDistSq) {
+          bestX = _segX;
+          bestY = _segY;
+          bestDistSq = _segDistSq;
+        }
+
+        const inside = pointInTriangle(x, y, tri);
+        if (!inside && bestDistSq >= rSq) continue;
+
+        const dx = x - bestX;
+        const dy = y - bestY;
+        const dist = Math.sqrt(bestDistSq);
+
+        if (dist > 1e-5) {
+          const inv = inside ? -1 / dist : 1 / dist;
+          nx = dx * inv;
+          ny = dy * inv;
+          x = bestX + nx * radius;
+          y = bestY + ny * radius;
+        } else {
+          const cx = MAP_WIDTH * 0.5 - x;
+          const cy = MAP_HEIGHT * 0.5 - y;
+          const cl = Math.sqrt(cx * cx + cy * cy) || 1;
+          nx = cx / cl;
+          ny = cy / cl;
+          x = (inside ? bestX : x) + nx * radius;
+          y = (inside ? bestY : y) + ny * radius;
+        }
+        hit = true;
+        passHit = true;
+      }
+    }
+
+    // Early out on second relaxation pass if first pass had no contact
+    if (!passHit) break;
+  }
+
+  out.x = x;
+  out.y = y;
+  out.hit = hit;
+  out.nx = nx;
+  out.ny = ny;
+  return hit;
+}
+
+const _sharedColOut: CircleCollisionResult = { x: 0, y: 0, hit: false, nx: 0, ny: 0 };
 
 export function resolveCircleMapCollision(
   startX: number,
@@ -493,37 +576,14 @@ export function resolveCircleMapCollision(
   radius: number,
   map: ProceduralMap,
 ): CircleCollisionResult {
-  let x = startX;
-  let y = startY;
-  let hit = false;
-  let nx = 0;
-  let ny = 0;
-
-  // Two relaxation passes handle tight corners cleanly
-  for (let pass = 0; pass < 2; pass++) {
-    for (let i = 0; i < map.walls.length; i++) {
-      const res = resolveCircleRect(x, y, radius, map.walls[i]);
-      if (res) {
-        x = res.x;
-        y = res.y;
-        hit = true;
-        nx = res.nx;
-        ny = res.ny;
-      }
-    }
-    for (let i = 0; i < map.triangles.length; i++) {
-      const res = resolveCircleTriangle(x, y, radius, map.triangles[i]);
-      if (res) {
-        x = res.x;
-        y = res.y;
-        hit = true;
-        nx = res.nx;
-        ny = res.ny;
-      }
-    }
-  }
-
-  return { x, y, hit, nx, ny };
+  resolveCircleMapCollisionInto(startX, startY, radius, map, _sharedColOut);
+  return {
+    x: _sharedColOut.x,
+    y: _sharedColOut.y,
+    hit: _sharedColOut.hit,
+    nx: _sharedColOut.nx,
+    ny: _sharedColOut.ny,
+  };
 }
 
 export function isPointClearInMap(
@@ -532,24 +592,98 @@ export function isPointClearInMap(
   clearance: number,
   map: ProceduralMap,
 ): boolean {
-  for (let i = 0; i < map.walls.length; i++) {
-    const r = map.walls[i];
-    const cx = Math.max(r.x, Math.min(x, r.x + r.w));
-    const cy = Math.max(r.y, Math.min(y, r.y + r.h));
+  const cSq = clearance * clearance;
+  const walls = map.walls;
+  for (let i = 0; i < walls.length; i++) {
+    const r = walls[i];
+    const rx = r.x;
+    const ry = r.y;
+    const rx2 = rx + r.w;
+    const ry2 = ry + r.h;
+    const cx = x < rx ? rx : x > rx2 ? rx2 : x;
+    const cy = y < ry ? ry : y > ry2 ? ry2 : y;
     const dx = x - cx;
     const dy = y - cy;
-    if (dx * dx + dy * dy < clearance * clearance) return false;
+    if (dx * dx + dy * dy < cSq) return false;
   }
-  for (let i = 0; i < map.triangles.length; i++) {
-    const t = map.triangles[i];
-    if (pointInTriangle(x, y, t)) return false;
-    const e1 = closestPointOnSegment(x, y, t.ax, t.ay, t.bx, t.by);
-    const e2 = closestPointOnSegment(x, y, t.bx, t.by, t.cx, t.cy);
-    const e3 = closestPointOnSegment(x, y, t.cx, t.cy, t.ax, t.ay);
-    const minDistSq = Math.min(e1.distSq, e2.distSq, e3.distSq);
-    if (minDistSq < clearance * clearance) return false;
+  const tris = map.triangles;
+  if (tris.length > 0) {
+    const bounds = getTriBounds(map);
+    for (let i = 0; i < tris.length; i++) {
+      const b = bounds[i];
+      if (
+        x + clearance <= b.minX ||
+        x - clearance >= b.maxX ||
+        y + clearance <= b.minY ||
+        y - clearance >= b.maxY
+      ) {
+        continue;
+      }
+      const t = tris[i];
+      if (pointInTriangle(x, y, t)) return false;
+      closestPointOnSegmentFast(x, y, t.ax, t.ay, t.bx, t.by);
+      if (_segDistSq < cSq) return false;
+      closestPointOnSegmentFast(x, y, t.bx, t.by, t.cx, t.cy);
+      if (_segDistSq < cSq) return false;
+      closestPointOnSegmentFast(x, y, t.cx, t.cy, t.ax, t.ay);
+      if (_segDistSq < cSq) return false;
+    }
   }
   return true;
+}
+
+export function movePlayerWithMapCollisionInto(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  radius: number,
+  map: ProceduralMap | null,
+  out: Point2DOut,
+): void {
+  const maxX = MAP_WIDTH - radius;
+  const maxY = MAP_HEIGHT - radius;
+  const clampedX = toX < radius ? radius : toX > maxX ? maxX : toX;
+  const clampedY = toY < radius ? radius : toY > maxY ? maxY : toY;
+  if (!map) {
+    out.x = clampedX;
+    out.y = clampedY;
+    return;
+  }
+
+  const dx = clampedX - fromX;
+  const dy = clampedY - fromY;
+  const distSq = dx * dx + dy * dy;
+  if (distSq < 1e-4) {
+    out.x = clampedX;
+    out.y = clampedY;
+    return;
+  }
+
+  const steps = Math.max(1, Math.min(18, Math.ceil(Math.sqrt(distSq) * 0.1)));
+  let x = fromX;
+  let y = fromY;
+  const stepX = dx / steps;
+  const stepY = dy / steps;
+
+  for (let s = 0; s < steps; s++) {
+    x += stepX;
+    y += stepY;
+    if (x < radius) x = radius;
+    else if (x > maxX) x = maxX;
+    if (y < radius) y = radius;
+    else if (y > maxY) y = maxY;
+
+    if (resolveCircleMapCollisionInto(x, y, radius, map, _sharedColOut)) {
+      const rx = _sharedColOut.x;
+      const ry = _sharedColOut.y;
+      x = rx < radius ? radius : rx > maxX ? maxX : rx;
+      y = ry < radius ? radius : ry > maxY ? maxY : ry;
+    }
+  }
+
+  out.x = x;
+  out.y = y;
 }
 
 export function movePlayerWithMapCollision(
@@ -560,31 +694,7 @@ export function movePlayerWithMapCollision(
   radius: number,
   map: ProceduralMap | null,
 ): { x: number; y: number } {
-  const clampedX = Math.max(radius, Math.min(MAP_WIDTH - radius, toX));
-  const clampedY = Math.max(radius, Math.min(MAP_HEIGHT - radius, toY));
-  if (!map) {
-    return { x: clampedX, y: clampedY };
-  }
-
-  const dx = clampedX - fromX;
-  const dy = clampedY - fromY;
-  const dist = Math.sqrt(dx * dx + dy * dy);
-  const steps = Math.max(1, Math.min(18, Math.ceil(dist / 10)));
-
-  let x = fromX;
-  let y = fromY;
-  const stepX = dx / steps;
-  const stepY = dy / steps;
-
-  for (let s = 0; s < steps; s++) {
-    x = Math.max(radius, Math.min(MAP_WIDTH - radius, x + stepX));
-    y = Math.max(radius, Math.min(MAP_HEIGHT - radius, y + stepY));
-    const res = resolveCircleMapCollision(x, y, radius, map);
-    if (res.hit) {
-      x = Math.max(radius, Math.min(MAP_WIDTH - radius, res.x));
-      y = Math.max(radius, Math.min(MAP_HEIGHT - radius, res.y));
-    }
-  }
-
-  return { x, y };
+  const out = { x: 0, y: 0 };
+  movePlayerWithMapCollisionInto(fromX, fromY, toX, toY, radius, map, out);
+  return out;
 }

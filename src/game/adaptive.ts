@@ -49,23 +49,42 @@ const ADAPTIVE_BANDS: {
   { min: 112, index: 7, label: '08', name: 'Limit', unlocked: ['standard', 'seeker', 'weaver', 'bouncer', 'splitter', 'sniper', 'charger', 'orbiter', 'mine'] },
 ];
 
-export function computeAdaptiveParams(effectiveRating: number, elapsed: number): AdaptiveParams {
+export function createAdaptiveParamsScratch(): AdaptiveParams {
+  return {
+    speedMultiplier: 1,
+    spawnInterval: 0.4,
+    doubleChance: 0.16,
+    initialBalls: 9,
+    waveGap: 7.6,
+    unlocked: ADAPTIVE_BANDS[0].unlocked,
+    tierIndex: 0,
+    tierLabel: ADAPTIVE_BANDS[0].label,
+    tierName: ADAPTIVE_BANDS[0].name,
+    tierProgress: 0,
+  };
+}
+
+export function computeAdaptiveParamsInto(
+  effectiveRating: number,
+  elapsed: number,
+  out: AdaptiveParams,
+): AdaptiveParams {
   const r = clamp(effectiveRating, ADAPTIVE_MIN_RATING, ADAPTIVE_MAX_RATING);
 
   // Matches and exceeds fixed Max curve (r=40 starts at ~1.76× and escalates steeply)
   const baseSpeed = 1.0 + r * 0.0155;
   const curve = Math.pow(r / 60, 1.18) * 0.34;
-  const speedMultiplier = Math.min(3.6, baseSpeed + curve);
+  out.speedMultiplier = Math.min(3.6, baseSpeed + curve);
 
   const floor = 0.095;
   const start = 0.42;
   const spawnBase = floor + (start - floor) * Math.exp(-r * 0.023);
   const breath = 1 + Math.sin(elapsed * 0.55) * 0.05;
-  const spawnInterval = Math.max(floor * 0.92, spawnBase * breath);
+  out.spawnInterval = Math.max(floor * 0.92, spawnBase * breath);
 
-  const doubleChance = clamp((r - 12) / 78, 0.16, 0.58);
-  const initialBalls = Math.round(clamp(7 + r * 0.09, 9, 15));
-  const waveGap = clamp(9.4 - r * 0.055, 4.4, 7.6);
+  out.doubleChance = clamp((r - 12) / 78, 0.16, 0.58);
+  out.initialBalls = Math.round(clamp(7 + r * 0.09, 9, 15));
+  out.waveGap = clamp(9.4 - r * 0.055, 4.4, 7.6);
 
   let current = ADAPTIVE_BANDS[0];
   let next = ADAPTIVE_BANDS[1] ?? null;
@@ -76,22 +95,18 @@ export function computeAdaptiveParams(effectiveRating: number, elapsed: number):
     }
   }
 
-  const tierProgress = next
+  out.unlocked = current.unlocked;
+  out.tierIndex = current.index;
+  out.tierLabel = current.label;
+  out.tierName = current.name;
+  out.tierProgress = next
     ? clamp((r - current.min) / (next.min - current.min), 0, 1)
     : 1;
+  return out;
+}
 
-  return {
-    speedMultiplier,
-    spawnInterval,
-    doubleChance,
-    initialBalls,
-    waveGap,
-    unlocked: current.unlocked,
-    tierIndex: current.index,
-    tierLabel: current.label,
-    tierName: current.name,
-    tierProgress,
-  };
+export function computeAdaptiveParams(effectiveRating: number, elapsed: number): AdaptiveParams {
+  return computeAdaptiveParamsInto(effectiveRating, elapsed, createAdaptiveParamsScratch());
 }
 
 export function pickAdaptiveArchetype(effectiveRating: number): BallArchetype {

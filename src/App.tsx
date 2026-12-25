@@ -59,6 +59,62 @@ const DRILL_OPTIONS: { value: DrillMode; label: string; skill: string }[] = [
   { value: 'recall', label: 'Recall', skill: '1-back memory' },
 ];
 
+const DRILL_SKILL_BY_MODE: Record<DrillMode, string> = {
+  off: 'Pure dodge',
+  math: 'Working memory & speed',
+  stroop: 'Attention & inhibition',
+  recall: '1-back memory',
+};
+
+const ThreatKeyGrid = React.memo(function ThreatKeyGrid({
+  adaptiveEnabled,
+  unlockedKey,
+}: {
+  adaptiveEnabled: boolean;
+  unlockedKey: string;
+}) {
+  const unlockedSet = useMemo(() => new Set(unlockedKey ? unlockedKey.split(',') : []), [unlockedKey]);
+  return (
+    <section className="mt-3 pt-3 border-t border-[#DCDCD7]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-3">
+        {ARCHETYPE_ORDER.map((type) => {
+          const meta = ARCHETYPE_META[type];
+          const active = !adaptiveEnabled || unlockedSet.has(type);
+          return (
+            <div
+              key={type}
+              className={`flex items-start gap-2 transition-opacity duration-200 ${
+                active ? 'opacity-100' : 'opacity-40'
+              }`}
+            >
+              <div className="mt-0.5">
+                <ArchetypeGlyph archetype={type} size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-[12px] font-semibold text-[#111111] leading-tight truncate">
+                    {meta.name}
+                  </span>
+                  <span
+                    className={`font-mono text-[9.5px] leading-none shrink-0 ${
+                      meta.physics === 'phase' ? 'text-[#DC2626]' : 'text-[#6B6B68]'
+                    }`}
+                  >
+                    {meta.physics}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#6B6B68] leading-snug mt-0.5">
+                  {meta.hint}
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+});
+
 const INITIAL_HUD: HudSnapshot = {
   state: 'TITLE_MENU',
   mode: 'iq_max',
@@ -1681,50 +1737,16 @@ export default function App() {
               <span className="text-[11px] font-mono text-[#6B6B68]">
                 {drillMode === 'off'
                   ? 'F fullscreen · P pause · M mute'
-                  : `${DRILL_OPTIONS.find((d) => d.value === drillMode)?.skill} · Answer with ← / → or A / D`}
+                  : `${DRILL_SKILL_BY_MODE[drillMode]} · Answer with ← / → or A / D`}
               </span>
             </section>
 
             {/* Below-arena threat key */}
             {hud.mode !== 'classic' ? (
-              <section className="mt-3 pt-3 border-t border-[#DCDCD7]">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-3">
-                  {ARCHETYPE_ORDER.map((type) => {
-                    const meta = ARCHETYPE_META[type];
-                    const active =
-                      !hud.adaptiveEnabled || hud.unlockedArchetypes.includes(type);
-                    return (
-                      <div
-                        key={type}
-                        className={`flex items-start gap-2 transition-opacity duration-200 ${
-                          active ? 'opacity-100' : 'opacity-40'
-                        }`}
-                      >
-                        <div className="mt-0.5">
-                          <ArchetypeGlyph archetype={type} size={18} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-baseline gap-1.5 min-w-0">
-                            <span className="text-[12px] font-semibold text-[#111111] leading-tight truncate">
-                              {meta.name}
-                            </span>
-                            <span
-                              className={`font-mono text-[9.5px] leading-none shrink-0 ${
-                                meta.physics === 'phase' ? 'text-[#DC2626]' : 'text-[#6B6B68]'
-                              }`}
-                            >
-                              {meta.physics}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-[#6B6B68] leading-snug mt-0.5">
-                            {meta.hint}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+              <ThreatKeyGrid
+                adaptiveEnabled={hud.adaptiveEnabled}
+                unlockedKey={hud.unlockedArchetypes.join(',')}
+              />
             ) : (
               <section className="mt-3 pt-3 border-t border-[#DCDCD7] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6B68]">
                 <span>Classic mode: gray spheres accelerate continuously from every edge and angle.</span>

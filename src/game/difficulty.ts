@@ -41,10 +41,16 @@ export const CLASSIC_TIERS: TierDefinition[] = [
   { index: 2, label: '03', name: 'Endurance', minTime: 32, unlocked: ['standard'], description: 'Relentless acceleration.' },
 ];
 
-export function getTierForTime(
+export interface TierProgressOut {
+  tier: TierDefinition;
+  progress: number;
+}
+
+export function getTierForTimeInto(
   elapsed: number,
   mode: GameMode,
-): { tier: TierDefinition; progress: number } {
+  out: TierProgressOut,
+): TierProgressOut {
   const list = mode === 'classic' ? CLASSIC_TIERS : TIERS;
   let current = list[0];
   let next: TierDefinition | null = list[1] ?? null;
@@ -56,13 +62,24 @@ export function getTierForTime(
     }
   }
 
+  out.tier = current;
   if (!next) {
-    return { tier: current, progress: 1 };
+    out.progress = 1;
+    return out;
   }
 
   const span = next.minTime - current.minTime;
-  const progress = Math.max(0, Math.min(1, (elapsed - current.minTime) / span));
-  return { tier: current, progress };
+  const p = (elapsed - current.minTime) / span;
+  out.progress = p < 0 ? 0 : p > 1 ? 1 : p;
+  return out;
+}
+
+export function getTierForTime(
+  elapsed: number,
+  mode: GameMode,
+): { tier: TierDefinition; progress: number } {
+  const out: TierProgressOut = { tier: TIERS[0], progress: 0 };
+  return getTierForTimeInto(elapsed, mode, out);
 }
 
 /**
