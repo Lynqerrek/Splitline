@@ -2,10 +2,10 @@
 
 ## Arena & Controls
 - Arena: `760x600` white canvas, black `2.5px` border, opaque rendering, zero trails/shake/flash.
-- Player: black circle (`r=10.5`), 1:1 pointer tracking, clamped inside arena.
+- Player: black circle (`r=10.5`), 1:1 pointer tracking, clamped inside arena (and wall-slides smoothly against map walls when Maps are ON).
 - Spawn grace: `0.55s`. Hit forgiveness: `1.6px`. Graze ring: `+22px` around contact radius.
 - No dash/invincibility.
-- Keys: `W/A/S/D` (on-cursor prompt when Keys ON), `←/→` (`A/D` when Keys OFF) for Cognitive Drill, `F` fullscreen, `P` pause, `M` mute, `Space/Enter/R` restart on Game Over (after quiz is answered/skipped), `Esc` close modal / skip quiz / pause.
+- Keys: `W/A/S/D` (on-cursor prompt when Keys ON), `←/→` (`A/D` when Keys OFF) for Cognitive Drill, `F` fullscreen, `P` pause, `M` mute, `Space/Enter/R` skip death spotlight or restart on Game Over (after quiz is answered/skipped), `Esc` close modal / skip quiz / pause.
 - Score: survival time in seconds (`0.1s` precision).
 
 ## Modes (`Max | Classic`)
@@ -51,8 +51,8 @@
 - **Marks (`On/Off`, default `On`)**:
   - One active objective at a time; strictly alternates **Light-Blue Orb → Dashed Zone → Light-Blue Orb**.
   - Breather between objectives: `max(0.8, 1.15 - streak*0.03)s` after hit; `1.05s` after miss (`0.85s` initial delay).
-  - **Light-Blue Orb**: `r=15`, sky-blue w/ `+` mark, drawn above hazards, bounces off walls (`8px` pad), phases through hazards, spawns `>=210px` from player avoiding clusters. Speed: `185–230 + min(60, streak*8) px/s`. Duration: `max(4.4, 6.2 - streak*0.12)s`. Catch radius: `playerR + r + 2`.
-  - **Dashed Zone**: `r=22`, hollow dashed ring + center dot, drawn below hazards, spawns `>=220px` from player (`68px` pad). Duration: `max(4.4, 6.2 - streak*0.12)s`.
+  - **Light-Blue Orb**: `r=15`, sky-blue w/ `+` mark, drawn above hazards, bounces off outer arena edges (`8px` pad) and procedural map walls, phases through hazards, spawns `>=210px` from player avoiding clusters and walls. Speed: `185–230 + min(60, streak*8) px/s`. Duration: `max(4.4, 6.2 - streak*0.12)s`. Catch radius: `playerR + r + 2`.
+  - **Dashed Zone**: `r=22`, hollow dashed ring + center dot, drawn below hazards, spawns `>=220px` from player (`68px` pad, clear of map walls). Duration: `max(4.4, 6.2 - streak*0.12)s`.
   - Countdown ring turns `#DC2626` under `35%` time (orb fill `#FECACA` under `20%`).
   - Miss: **instant Game Over** (`Missed Blue Orb` / `Missed Zone`).
 - **Keys (`On/Off`, default `On`)**:
@@ -60,18 +60,44 @@
   - Duration: `max(0.95, 1.65 - streak*0.07)s`. Breather: `max(0.75, 1.05 - streak*0.03)s` hit, `1.1s` initial.
   - Takes priority over Drill `A/D` keys while active.
   - Wrong key or timeout: **instant Game Over** (`Wrong Key (X)` / `Missed Key (X)`).
+- **Maps (`On/Off`, default `On`)**:
+  - Procedural seeded arena layouts drawn with hatched concrete walls, crisp `#111111` ink borders, subtle floor dot grid, and soft ground shadow.
+  - 8 map kinds (`src/game/maps.ts`): `Octagon Pit`, `Diamond Keep`, `Cross Vault`, `Four Pillars`, `Gatehouse`, `Twin Rooms`, `Broken Sanctum`, `Baffle Hall`.
+  - Player movement uses multi-step circle-vs-rect/triangle collision sliding (`movePlayerWithMapCollision`).
+  - Solid (`bounce`) hazards and the Light-Blue catch orb rebound off map walls; `phase` hazards pass straight through.
+  - Reroll button cycles to a new seed/layout (disabled during Daily Challenge).
 - **Cognitive Drill (`Off | Math | Stroop | Recall`, default `Off`)**:
   - Bar above arena. Left/Right answer (`←/→`, or `A/D` if Keys off).
   - `Math`: true/false `+/-/×` (scales up every 4 streak, max lvl 3).
   - `Stroop`: ink color matches color word (`RED/BLUE/GREEN/BLACK`).
   - `Recall`: 1-back symbol match (`2,4,6,7,9,▲,■,◆`; first item baseline).
 
+## Daily Challenge
+- Deterministic daily challenge keyed by local date (`splitline-daily:YYYY-MM-DD`, FNV-1a hash + Mulberry32 PRNG).
+- Picks a title (`Adjective Noun`), mode (`72% Max / 28% Classic`), map (`85%` chance across all 8 map kinds), and `Marks`/`Keys` toggles (guarantees at least one twist active).
+- Adaptive difficulty is forced OFF for daily runs so every retry uses the identical seeded run.
+- Calibrated survival targets for **Bronze / Silver / Gold** medals (`bronze` floors at `8s`, lowered by modifiers).
+- Tracks daily attempts, best score/grazes, highest medal, active streak, best streak, and 7-day history chip strip (retains last 60 daily records).
+
+## Death Moment (Player-Controlled Cinematic Impact Finale)
+- On run end, plays a full **7-beat sakuga impact finale** (`deathMomentActive`) that **never auto-advances** — it lingers in a living, breathing end-scene until the player clicks the canvas or presses `Space`/`Enter`/`R`/`Esc` (after a `0.45s` accidental-input lock):
+  1. **Anticipation Hitstop (`0.00–0.09s`)**: dead-stop freeze with a hairline crimson cut slicing through impact.
+  2. **Whiteout Slash (`0.09–0.16s`)**: stark `#FFFFFF` flash, tapered black/crimson slash arc, silhouettes, and early fracture cracks.
+  3. **Inverted Genga Impact Frame (`0.16–0.29s`)**: pure `#0A0A0A` black canvas, 112 radial speed-lines (*shuchu-sen*), jagged star flare, branching white lightning cracks, and offset crimson double-exposure silhouettes.
+  4. **Crimson Inversion Snap (`0.29–0.36s`)**: full `#DC2626` flash with black speed-lines, inverted flare, white slash core, and heavy fracture cracks.
+  5. **Negative Flash (`0.36–0.40s`)**: 2-frame pure white ink-negative snap with heavy black cracks and red flare.
+  6. **Shattered Slow-Mo Bloom (`0.40s+`)**: smooth camera push-in (`1.25× → 1.10×`) with decaying shake and subtle breathing drift, 78 time-dilated debris shards, 3 staggered shockwave rings, fading slash scar, dashed incoming vector trace for ball deaths, and 34 continuously drifting ash/crimson embers.
+  7. **Theatrical Letterbox End Card**: matte `#0A0A0A` bars with center-expanding crimson hairlines reveal the mode header, eyebrow, bold cause title, count-up survival score, active run stats strip, and (from `1.45s+`) a softly breathing `CONTINUE ▸ SPACE OR CLICK` prompt.
+- `soundEngine.playHit()` syncs a frame-0 hitstop tick, delayed noise shatter + sub-bass drop (`132Hz → 24Hz`), sawtooth tear, crimson-frame slam, negative-flash glass ping, and long atmospheric shimmer chord tail.
+- `prefers-reduced-motion` skips strobe inversions, shake, speed-lines, embers, and zoom while keeping the clean spotlight and letterbox end card.
+- Video recording captures through `2.5s` (or until manual advance) and finalizes once via `onDeathMomentComplete` (`350ms` tail hold).
+
 ## Post-Run Blue Orb Recall Quiz
-- Trigger: shown on Game Over only when `blueBallsSpawned >= 1` (counts only light-blue catch orbs that actually spawned during that active run; reset on start/menu).
+- Trigger: shown on Game Over (after the Death Moment completes) only when `blueBallsSpawned >= 1` (counts only light-blue catch orbs that actually spawned during that active run; reset on start/menu).
 - Input: auto-focused numeric input asking for the total blue orbs spawned. `Enter` / `Check` submits; `Esc` / `Skip` bypasses so `Space`/`Enter`/`R` restarts normally (restart shortcuts are ignored while the input is focused).
 - Feedback: `Exact!` (`diff=0`, green), `Close — off by 1` (`diff=1`, amber), or `Off by N` (`diff>=2`, red), plus current exact streak and cumulative `exact/answered`.
 
 ## Recording & Storage
-- Recording: WebCodecs H.264 + `mp4-muxer` (`fastStart: 'in-memory'`, even `760x600`, zero-based monotonic microsecond timestamps, `600ms` Game Over tail frame). Non-timesliced `.webm` fallback.
-- Storage key: `mousedash_iq_stats_v1` in `localStorage` (best scores/grazes, recent 10 runs, mode, toggles, mute, per-mode `adaptiveProfiles`, `blueQuizStats`).
-- In-app guide modal: `?` button in header.
+- Recording: WebCodecs H.264 + `mp4-muxer` (`fastStart: 'in-memory'`, even `760x600`, zero-based monotonic microsecond timestamps, `600ms` Game Over spotlight tail frame). Non-timesliced `.webm` fallback.
+- Storage key: `mousedash_iq_stats_v1` in `localStorage` (best scores/grazes/IQ, recent 10 runs, mode, `adaptiveEnabled`, `zonesEnabled`, `keysEnabled`, `mapsEnabled`, `muted`, per-mode `adaptiveProfiles`, `blueQuizStats`, and `dailyStats`).
+- In-app guide modal: `?` button in header. Daily modal: `Daily` button in header or teaser card on title screen.

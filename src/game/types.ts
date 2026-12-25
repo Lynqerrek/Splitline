@@ -117,6 +117,7 @@ export interface HudSnapshot {
   waveBanner: string | null;
   killedBy: BallArchetype | null;
   failReason: string | null;
+  deathMomentActive: boolean;
   muted: boolean;
   unlockedArchetypes: BallArchetype[];
   adaptiveLevel: number;

@@ -183,24 +183,129 @@ class SoundEngine {
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(145, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.28);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    // 0. Frame-0 anticipation hitstop tick (dead-stop razor cut at t=0.00s)
+    const tick = ctx.createOscillator();
+    const tickGain = ctx.createGain();
+    tick.type = 'square';
+    tick.frequency.setValueAtTime(1850, now);
+    tick.frequency.exponentialRampToValueAtTime(420, now + 0.032);
+    tickGain.gain.setValueAtTime(0.09, now);
+    tickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+    tick.connect(tickGain);
+    tickGain.connect(ctx.destination);
+    tick.start(now);
+    tick.stop(now + 0.04);
 
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(520, now);
-    filter.frequency.exponentialRampToValueAtTime(110, now + 0.28);
+    // 1. Shatter crack erupting right as whiteout slash hits (t=0.09s)
+    const blastAt = now + 0.09;
+    try {
+      const noiseLen = Math.floor(ctx.sampleRate * 0.34);
+      const buffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < noiseLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.065));
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
 
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.34);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(3200, blastAt);
+      bp.frequency.exponentialRampToValueAtTime(180, blastAt + 0.28);
+      bp.Q.value = 0.9;
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.28, blastAt);
+      nGain.gain.exponentialRampToValueAtTime(0.001, blastAt + 0.32);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(blastAt);
+      noise.stop(blastAt + 0.34);
+    } catch {
+      // ignore audio buffer allocation errors
+    }
+
+    // 2. Massive sub-bass anime "BWOOM" drop (t=0.09s -> long chest-punch tail)
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(132, blastAt);
+    sub.frequency.exponentialRampToValueAtTime(24, blastAt + 1.15);
+    subGain.gain.setValueAtTime(0.001, blastAt);
+    subGain.gain.linearRampToValueAtTime(0.36, blastAt + 0.018);
+    subGain.gain.exponentialRampToValueAtTime(0.001, blastAt + 1.38);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(blastAt);
+    sub.stop(blastAt + 1.42);
+
+    // 3. Aggressive sawtooth slash tear synced with black genga impact frame (t=0.16s)
+    const gengaAt = now + 0.16;
+    const tear = ctx.createOscillator();
+    const tearFilter = ctx.createBiquadFilter();
+    const tearGain = ctx.createGain();
+    tear.type = 'sawtooth';
+    tear.frequency.setValueAtTime(210, gengaAt);
+    tear.frequency.exponentialRampToValueAtTime(30, gengaAt + 0.56);
+    tearFilter.type = 'lowpass';
+    tearFilter.frequency.setValueAtTime(1800, gengaAt);
+    tearFilter.frequency.exponentialRampToValueAtTime(75, gengaAt + 0.54);
+    tearGain.gain.setValueAtTime(0.18, gengaAt);
+    tearGain.gain.exponentialRampToValueAtTime(0.001, gengaAt + 0.6);
+    tear.connect(tearFilter);
+    tearFilter.connect(tearGain);
+    tearGain.connect(ctx.destination);
+    tear.start(gengaAt);
+    tear.stop(gengaAt + 0.62);
+
+    // 4. Secondary slam synced to the crimson inversion frame (t=0.29s)
+    const crimsonAt = now + 0.29;
+    const slam = ctx.createOscillator();
+    const slamGain = ctx.createGain();
+    slam.type = 'triangle';
+    slam.frequency.setValueAtTime(118, crimsonAt);
+    slam.frequency.exponentialRampToValueAtTime(28, crimsonAt + 0.28);
+    slamGain.gain.setValueAtTime(0.001, crimsonAt);
+    slamGain.gain.linearRampToValueAtTime(0.22, crimsonAt + 0.012);
+    slamGain.gain.exponentialRampToValueAtTime(0.001, crimsonAt + 0.32);
+    slam.connect(slamGain);
+    slamGain.connect(ctx.destination);
+    slam.start(crimsonAt);
+    slam.stop(crimsonAt + 0.34);
+
+    // 5. Crisp glass ping on negative flash (t=0.36s)
+    const pingAt = now + 0.36;
+    const ping = ctx.createOscillator();
+    const pingGain = ctx.createGain();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(1640, pingAt);
+    ping.frequency.exponentialRampToValueAtTime(1320, pingAt + 0.35);
+    pingGain.gain.setValueAtTime(0.001, pingAt);
+    pingGain.gain.linearRampToValueAtTime(0.05, pingAt + 0.01);
+    pingGain.gain.exponentialRampToValueAtTime(0.001, pingAt + 0.38);
+    ping.connect(pingGain);
+    pingGain.connect(ctx.destination);
+    ping.start(pingAt);
+    ping.stop(pingAt + 0.4);
+
+    // 6. Eerie slow-mo atmospheric shimmer chord tail (0.36s -> 2.3s)
+    const shimmerNotes = [1960, 2936] as const;
+    for (let i = 0; i < shimmerNotes.length; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(shimmerNotes[i], pingAt);
+      osc.frequency.exponentialRampToValueAtTime(shimmerNotes[i] * 0.94, pingAt + 1.9);
+      gain.gain.setValueAtTime(0.0005, pingAt);
+      gain.gain.linearRampToValueAtTime(i === 0 ? 0.015 : 0.008, pingAt + 0.25);
+      gain.gain.exponentialRampToValueAtTime(0.0003, pingAt + 2.0);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(pingAt);
+      osc.stop(pingAt + 2.05);
+    }
   }
 
   public playZoneHit(streak: number) {

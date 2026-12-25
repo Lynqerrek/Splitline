@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Shuffle, Trophy, Volume2, VolumeX, X } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Shuffle, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import { ArchetypeGlyph } from './components/ArchetypeGlyph';
 import { MapMiniPreview } from './components/MapMiniPreview';
 import { DEFAULT_ADAPTIVE_PROFILE, updateAdaptiveProfile } from './game/adaptive';
@@ -21,7 +21,14 @@ import {
   getPreviousDateKey,
 } from './game/daily';
 import { ARCHETYPE_META } from './game/difficulty';
-import { ARENA_HEIGHT, ARENA_WIDTH, MouseDashEngine } from './game/engine';
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  DEATH_STYLE_LABELS,
+  DEATH_STYLES,
+  DeathStyle,
+  MouseDashEngine,
+} from './game/engine';
 import { RunRecorder, SavedRecording } from './game/recorder';
 import {
   getActiveDailyStreak,
@@ -73,6 +80,7 @@ const INITIAL_HUD: HudSnapshot = {
   waveBanner: null,
   killedBy: null,
   failReason: null,
+  deathMomentActive: false,
   muted: false,
   unlockedArchetypes: ['standard', 'seeker', 'weaver', 'bouncer', 'splitter'],
   adaptiveLevel: DEFAULT_ADAPTIVE_PROFILE.rating,
@@ -160,6 +168,7 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [showDaily, setShowDaily] = useState(false);
+  const [deathArchiveIndex, setDeathArchiveIndex] = useState<number | null>(null);
   const [dailyDateKey] = useState<string>(() => getLocalDateKey());
   const dailyChallenge = useMemo<DailyChallenge>(
     () => buildDailyChallenge(dailyDateKey),
@@ -191,7 +200,8 @@ export default function App() {
   const drillStatsRef = useRef<DrillStats>(drillStats);
   drillStatsRef.current = drillStats;
 
-  const showBlueQuiz = hud.state === 'GAME_OVER' && hud.blueBallsSpawned > 0 && !quizSkipped;
+  const showBlueQuiz =
+    hud.state === 'GAME_OVER' && !hud.deathMomentActive && hud.blueBallsSpawned > 0 && !quizSkipped;
   const quizPending = showBlueQuiz && quizResult === null;
 
   useEffect(() => {
@@ -324,6 +334,9 @@ export default function App() {
         onFrameRendered: (dt) => {
           recorderRef.current?.captureFrame(dt);
         },
+        onDeathMomentComplete: (finalScore) => {
+          recorderRef.current?.stopWithTail(finalScore, 350);
+        },
         onGameOver: (summary) => {
           const currentStats = statsRef.current;
 
@@ -349,7 +362,6 @@ export default function App() {
             });
             setSavedStats(stats);
             lastRunLabelRef.current = `daily-${summary.dailyDateKey}`;
-            recorderRef.current?.stopWithTail(summary.score, 600);
             return;
           }
 
@@ -387,7 +399,6 @@ export default function App() {
           lastRunLabelRef.current =
             (summary.mode === 'iq_max' ? 'max' : 'classic') +
             (summary.adaptive ? '-adaptive' : '');
-          recorderRef.current?.stopWithTail(summary.score, 600);
         },
       },
       statsRef.current.preferredMode,
@@ -433,6 +444,7 @@ export default function App() {
   }, []);
 
   const handleStart = useCallback(() => {
+    setDeathArchiveIndex(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
@@ -443,6 +455,7 @@ export default function App() {
   }, [resetDrillSession]);
 
   const handleStartDaily = useCallback(() => {
+    setDeathArchiveIndex(null);
     setShowDaily(false);
     setQuizInput('');
     setQuizResult(null);
@@ -465,12 +478,43 @@ export default function App() {
   }, []);
 
   const handleReturnTitle = useCallback(() => {
+    setDeathArchiveIndex(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
     setLastDailyOutcome(null);
     setDrillPrompt(null);
     recorderRef.current?.abort();
+    engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleOpenArchiveIndex = useCallback((idx: number) => {
+    soundEngine.unlock();
+    const wrapped = ((idx % DEATH_STYLES.length) + DEATH_STYLES.length) % DEATH_STYLES.length;
+    setDeathArchiveIndex(wrapped);
+    setShowGuide(false);
+    setShowDaily(false);
+    recorderRef.current?.abort();
+    const style: DeathStyle = DEATH_STYLES[wrapped];
+    engineRef.current?.previewDeathStyle(style);
+    canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
+  const handleStepArchive = useCallback(
+    (delta: number) => {
+      if (deathArchiveIndex === null) return;
+      handleOpenArchiveIndex(deathArchiveIndex + delta);
+    },
+    [deathArchiveIndex, handleOpenArchiveIndex],
+  );
+
+  const handleReplayArchive = useCallback(() => {
+    if (deathArchiveIndex === null) return;
+    handleOpenArchiveIndex(deathArchiveIndex);
+  }, [deathArchiveIndex, handleOpenArchiveIndex]);
+
+  const handleExitArchive = useCallback(() => {
+    setDeathArchiveIndex(null);
     engineRef.current?.returnToTitle();
   }, []);
 
@@ -609,6 +653,19 @@ export default function App() {
         return;
       }
 
+      if (deathArchiveIndex !== null) {
+        if (key === 'arrowleft' || key === 'a') {
+          handleStepArchive(-1);
+        } else if (key === 'arrowright' || key === 'd') {
+          handleStepArchive(1);
+        } else if (e.code === 'Space' || key === 'enter' || key === 'r') {
+          handleReplayArchive();
+        } else if (key === 'escape') {
+          handleExitArchive();
+        }
+        return;
+      }
+
       if (isInputFocused && hud.state === 'GAME_OVER') {
         if (key === 'escape' && quizPending) {
           handleQuizSkip();
@@ -659,6 +716,12 @@ export default function App() {
       }
 
       if (hud.state === 'GAME_OVER') {
+        if (hud.deathMomentActive) {
+          if (e.code === 'Space' || key === 'enter' || key === 'r' || key === 'escape') {
+            engineRef.current?.skipDeathMoment();
+          }
+          return;
+        }
         if (quizPending && key === 'escape') {
           handleQuizSkip();
           return;
@@ -691,7 +754,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.state, isFullscreen, showGuide, showDaily, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit]);
+  }, [hud.state, hud.deathMomentActive, isFullscreen, showGuide, showDaily, deathArchiveIndex, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit, handleStepArchive, handleReplayArchive, handleExitArchive]);
 
   // Track pointer globally during active play
   useEffect(() => {
@@ -705,6 +768,14 @@ export default function App() {
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     soundEngine.unlock();
+    if (deathArchiveIndex !== null) {
+      handleReplayArchive();
+      return;
+    }
+    if (hud.state === 'GAME_OVER' && hud.deathMomentActive) {
+      engineRef.current?.skipDeathMoment();
+      return;
+    }
     engineRef.current?.updatePointer(e.clientX, e.clientY);
   };
 
@@ -777,14 +848,14 @@ export default function App() {
             >
               Splitline
             </h1>
-            <span className="font-mono text-xs text-[#6B7280] whitespace-nowrap shrink-0">
+            <span className="font-mono text-xs text-[#6B6B68] whitespace-nowrap shrink-0">
               {hud.dailyActive
                 ? `Daily · ${hud.dailyTitle ?? dailyChallenge.title}`
                 : `${hud.mode === 'iq_max' ? 'Max' : 'Classic'}${hud.adaptiveEnabled ? ' · Adaptive' : ''}`}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             {hud.state === 'PLAYING' || hud.state === 'PAUSED' ? (
               <button
                 type="button"
@@ -798,7 +869,7 @@ export default function App() {
             ) : (
               <>
                 <div
-                  className="inline-flex items-center p-0.5 bg-[#E4E4E0] rounded-md"
+                  className="inline-flex items-center p-0.5 bg-[#E6E6E2] rounded-md"
                   role="tablist"
                   aria-label="Game mode"
                 >
@@ -809,8 +880,8 @@ export default function App() {
                     onClick={() => handleModeChange('iq_max')}
                     className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       hud.mode === 'iq_max'
-                        ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
-                        : 'text-[#525252] hover:text-[#111111]'
+                        ? 'bg-white text-[#111111] shadow-xs'
+                        : 'text-[#555552] hover:text-[#111111]'
                     }`}
                   >
                     Max
@@ -822,8 +893,8 @@ export default function App() {
                     onClick={() => handleModeChange('classic')}
                     className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       hud.mode === 'classic'
-                        ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
-                        : 'text-[#525252] hover:text-[#111111]'
+                        ? 'bg-white text-[#111111] shadow-xs'
+                        : 'text-[#555552] hover:text-[#111111]'
                     }`}
                   >
                     Classic
@@ -838,8 +909,8 @@ export default function App() {
                   title="Auto-adjust difficulty to your skill for this mode"
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hud.adaptiveEnabled
-                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
-                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : 'bg-white text-[#555552] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
                   }`}
                 >
                   Adaptive {hud.adaptiveEnabled ? 'On' : 'Off'}
@@ -850,11 +921,11 @@ export default function App() {
                   role="switch"
                   aria-checked={hud.zonesEnabled}
                   onClick={handleToggleZones}
-                  title="Alternate moving light-blue catch balls and dashed target zones"
+                  title="Alternate moving blue catch balls and dashed target zones"
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hud.zonesEnabled
-                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
-                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : 'bg-white text-[#555552] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
                   }`}
                 >
                   Marks {hud.zonesEnabled ? 'On' : 'Off'}
@@ -868,8 +939,8 @@ export default function App() {
                   title="Press W, A, S, or D when shown on your cursor dot"
                   className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hud.keysEnabled
-                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
-                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : 'bg-white text-[#555552] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
                   }`}
                 >
                   Keys {hud.keysEnabled ? 'On' : 'Off'}
@@ -883,8 +954,8 @@ export default function App() {
                   title="Toggle procedural dungeon shapes and walls on/off"
                   className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hud.mapsEnabled
-                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
-                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                      ? 'bg-[#111111] text-white border-[#111111]'
+                      : 'bg-white text-[#555552] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
                   }`}
                 >
                   Maps {hud.mapsEnabled ? 'On' : 'Off'}
@@ -897,7 +968,7 @@ export default function App() {
                   title={`Daily Challenge · ${dailyChallenge.displayDate}`}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     todayDailyRecord?.completed
-                      ? 'bg-white text-[#15803D] border-[#86EFAC] hover:border-[#15803D]'
+                      ? 'bg-[#F0FDF4] text-[#15803D] border-[#86EFAC] hover:border-[#15803D]'
                       : 'bg-white text-[#111111] border-[#D4D4D0] hover:border-[#111111]'
                   }`}
                 >
@@ -912,7 +983,7 @@ export default function App() {
               onClick={() => setShowGuide(true)}
               aria-label="Explain toggleable additions"
               title="How each toggle works"
-              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center w-8 h-8 text-[#555552] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
             >
               <HelpCircle size={15} />
             </button>
@@ -921,7 +992,7 @@ export default function App() {
               type="button"
               onClick={handleToggleMute}
               aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
-              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center w-8 h-8 text-[#555552] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
             >
               {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
@@ -931,7 +1002,7 @@ export default function App() {
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
               title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
-              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center w-8 h-8 text-[#555552] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
             >
               {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
@@ -940,7 +1011,7 @@ export default function App() {
 
         {/* Quiet unboxed live telemetry row */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px] font-mono text-[#525252] tabular-nums w-full ${
+          className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px] font-mono text-[#555552] tabular-nums w-full ${
             isFullscreen ? 'mb-1.5 max-w-[1000px]' : 'mb-2'
           }`}
         >
@@ -953,7 +1024,7 @@ export default function App() {
                     {formatTime(todayDailyRecord?.bestScore ?? 0)}
                   </strong>
                 </span>
-                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
                 <span>
                   Targets{' '}
                   <strong className="font-semibold text-[#111111]">
@@ -962,7 +1033,7 @@ export default function App() {
                 </span>
                 {hud.mapName && (
                   <>
-                    <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                    <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
                     <span>{hud.mapName}</span>
                   </>
                 )}
@@ -972,7 +1043,7 @@ export default function App() {
                 <span>
                   Best <strong className="font-semibold text-[#111111]">{formatTime(bestForMode)}</strong>
                 </span>
-                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
                 {hud.adaptiveEnabled ? (
                   <span>
                     Level{' '}
@@ -984,11 +1055,11 @@ export default function App() {
                     <strong className="font-semibold text-[#111111]">{hud.tierName}</strong>
                   </span>
                 )}
-                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
                 <span>{hud.speedMultiplier.toFixed(2)}×</span>
                 {hud.mapsEnabled && hud.mapName && (
                   <>
-                    <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                    <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
                     <span className="inline-flex items-center gap-1">
                       <span className="text-[#111111] font-medium">{hud.mapName}</span>
                       {hud.state !== 'PLAYING' && hud.state !== 'PAUSED' && (
@@ -997,7 +1068,7 @@ export default function App() {
                           onClick={handleRerollMap}
                           title="Generate a new procedural map"
                           aria-label="Generate a new procedural map"
-                          className="inline-flex items-center justify-center p-0.5 text-[#737373] hover:text-[#111111] transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center p-0.5 text-[#6B6B68] hover:text-[#111111] transition-colors cursor-pointer"
                         >
                           <Shuffle size={12} />
                         </button>
@@ -1015,7 +1086,7 @@ export default function App() {
                 <span>
                   Marks <strong className="font-semibold text-[#111111]">{hud.zonesHit}</strong>
                 </span>
-                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
               </>
             )}
             {hud.keysEnabled && (
@@ -1023,7 +1094,7 @@ export default function App() {
                 <span>
                   Keys <strong className="font-semibold text-[#111111]">{hud.keysHit}</strong>
                 </span>
-                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span aria-hidden="true" className="text-[#C4C4BF]">·</span>
               </>
             )}
             <span>
@@ -1046,13 +1117,13 @@ export default function App() {
               >
                 {drillPrompt.text}
               </span>
-              <span className="text-xs text-[#525252] whitespace-nowrap">
+              <span className="text-xs text-[#6B6B68] whitespace-nowrap">
                 {drillPrompt.subLabel}
               </span>
               {drillStats.lastResult && !drillPrompt.isBaseline && (
                 <span
                   className={`font-mono text-xs font-semibold ${
-                    drillStats.lastResult === 'correct' ? 'text-[#15803D]' : 'text-[#DC2626]'
+                    drillStats.lastResult === 'correct' ? 'text-[#16A34A]' : 'text-[#DC2626]'
                   }`}
                 >
                   {drillStats.lastResult === 'correct' ? '✓' : '✗'}
@@ -1062,7 +1133,7 @@ export default function App() {
 
             <div className="flex items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
               {drillAccuracy !== null && (
-                <span className="hidden sm:inline text-[#525252]">
+                <span className="hidden sm:inline text-[#555552]">
                   {drillAccuracy}% · {drillAvgMs}ms
                 </span>
               )}
@@ -1098,7 +1169,7 @@ export default function App() {
 
         {/* Dominant Arena Frame */}
         <div
-          className={`relative bg-white border-[2.5px] border-[#111111] overflow-hidden ${
+          className={`relative bg-white border border-[#111111] overflow-hidden shadow-[0_1px_0_rgba(17,17,17,0.04)] ${
             isFullscreen ? 'h-[calc(100vh-124px)] w-auto max-w-full min-h-0' : 'w-full'
           }`}
           style={{ aspectRatio: `${ARENA_WIDTH} / ${ARENA_HEIGHT}` }}
@@ -1115,19 +1186,19 @@ export default function App() {
 
           {/* TITLE MENU overlay */}
           {hud.state === 'TITLE_MENU' && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/62 backdrop-blur-[1.5px] p-6">
+            <div className="absolute inset-0 flex items-center justify-center bg-white/80 backdrop-blur-[1.5px] p-6">
               <div className="max-w-[420px] w-full text-center">
                 <h2 className="font-display text-[30px] sm:text-[36px] font-bold tracking-tight text-[#111111] leading-[1.08] text-balance">
                   Outread every angle.
                 </h2>
-                <p className="mt-2.5 text-[14px] text-[#404040] leading-relaxed">
+                <p className="mt-2.5 text-[14px] text-[#555552] leading-relaxed">
                   {hud.mode === 'iq_max'
                     ? hud.adaptiveEnabled
                       ? '9 threat types, no dash. Solid balls bounce off each other; danger types phase straight through traffic. Ratchets harder every run past 12s.'
                       : '9 threat types at 40-second speed with no dash. Solid balls bounce off each other while smart threats slice straight through traffic.'
                     : hud.adaptiveEnabled
                       ? 'Pure gray spheres only. Ratchets speed and density upward against your Classic peak level.'
-                      : 'Pure survival at 40-second speed. Gray spheres bounce off each other and accelerate continuously.'}
+                      : 'Pure survival at 40-second speed. Spheres bounce off each other and accelerate continuously.'}
                 </p>
 
                 <div className="mt-6 flex items-center justify-center gap-2.5 flex-wrap">
@@ -1142,7 +1213,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowDaily(true)}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-[#111111] border border-[#111111] text-sm font-medium rounded-md hover:bg-[#F7F7F5] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                   >
                     <Calendar size={14} />
                     <span>Daily</span>
@@ -1153,19 +1224,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowDaily(true)}
-                  className="mt-4 w-full flex items-center gap-3 px-3 py-2.5 bg-white/95 border border-[#D4D4D0] hover:border-[#111111] rounded-md text-left transition-colors cursor-pointer"
+                  className="mt-4 w-full flex items-center gap-3 px-3 py-2.5 bg-white border border-[#D4D4D0] hover:border-[#111111] rounded-md text-left transition-colors cursor-pointer"
                 >
                   <MapMiniPreview map={dailyChallenge.map} className="w-[54px] h-[42px]" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-[#737373]">
+                      <span className="font-mono text-[10.5px] text-[#6B6B68]">
                         Daily · {dailyChallenge.displayDate}
                       </span>
                       <span
                         className={`font-mono text-[10.5px] font-medium ${
                           todayDailyRecord?.completed
                             ? getMedalColorClass(todayDailyRecord.medal)
-                            : 'text-[#737373]'
+                            : 'text-[#6B6B68]'
                         }`}
                       >
                         {todayDailyRecord?.completed
@@ -1178,13 +1249,13 @@ export default function App() {
                     <div className="text-[13px] font-semibold text-[#111111] leading-tight truncate">
                       {dailyChallenge.title}
                     </div>
-                    <div className="font-mono text-[10.5px] text-[#666666] truncate mt-0.5">
+                    <div className="font-mono text-[10.5px] text-[#555552] truncate mt-0.5">
                       {dailyChallenge.modifiers.join(' · ')}
                     </div>
                   </div>
                 </button>
 
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-xs text-[#525252] tabular-nums">
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-xs text-[#6B6B68] tabular-nums">
                   {hud.adaptiveEnabled ? (
                     <span>
                       {hud.mode === 'iq_max' ? 'Max' : 'Classic'} Level {currentAdaptiveProfile.rating}
@@ -1199,7 +1270,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleRerollMap}
-                      className="inline-flex items-center gap-1 text-[#525252] hover:text-[#111111] underline underline-offset-2 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[#555552] hover:text-[#111111] underline underline-offset-2 cursor-pointer"
                     >
                       <Shuffle size={11} />
                       <span>{hud.mapName}</span>
@@ -1212,12 +1283,12 @@ export default function App() {
 
           {/* PAUSED overlay */}
           {hud.state === 'PAUSED' && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[2px] p-6">
+            <div className="absolute inset-0 flex items-center justify-center bg-white/82 backdrop-blur-[1.5px] p-6">
               <div className="text-center">
                 <h2 className="font-display text-[28px] font-bold tracking-tight text-[#111111]">
                   Paused
                 </h2>
-                <p className="mt-1 font-mono text-xs text-[#525252] tabular-nums">
+                <p className="mt-1 font-mono text-xs text-[#6B6B68] tabular-nums">
                   {formatTime(hud.score)} · Tier {hud.tierLabel} {hud.tierName}
                 </p>
                 <div className="mt-5 flex items-center justify-center gap-2.5">
@@ -1242,10 +1313,10 @@ export default function App() {
             </div>
           )}
 
-          {/* GAME OVER overlay */}
-          {hud.state === 'GAME_OVER' && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/74 backdrop-blur-[1.5px] p-4 sm:p-6">
-              <div className="w-full max-w-[368px] bg-white border border-[#111111] p-5 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          {/* GAME OVER overlay (waits for the player to advance out of the cosmic death finale) */}
+          {hud.state === 'GAME_OVER' && !hud.deathMomentActive && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/82 backdrop-blur-[1.5px] p-4 sm:p-6">
+              <div className="w-full max-w-[368px] bg-white border border-[#111111] p-5 text-center shadow-[0_12px_36px_rgba(17,17,17,0.08)]">
                 <p className="font-mono text-xs text-[#DC2626] font-medium">
                   {hud.dailyActive
                     ? lastDailyOutcome?.newlyCompleted
@@ -1260,7 +1331,7 @@ export default function App() {
 
                 <div className="mt-1.5 font-mono text-[42px] font-semibold tracking-tight leading-none text-[#111111] tabular-nums">
                   {hud.score.toFixed(1)}
-                  <span className="text-[18px] text-[#737373] ml-0.5">s</span>
+                  <span className="text-[18px] text-[#6B6B68] ml-0.5">s</span>
                 </div>
 
                 {(() => {
@@ -1277,31 +1348,31 @@ export default function App() {
                         ? 'grid-cols-3'
                         : 'grid-cols-2';
                   return (
-                    <div className={`mt-5 grid ${gridColsClass} border-t border-b border-[#E5E5E5] py-3 font-mono tabular-nums`}>
-                      <div className="border-r border-[#E5E5E5]">
-                        <div className="text-[11px] text-[#737373]">Grazes</div>
+                    <div className={`mt-5 grid ${gridColsClass} border-t border-b border-[#E6E6E2] py-3 font-mono tabular-nums`}>
+                      <div className="border-r border-[#E6E6E2]">
+                        <div className="text-[11px] text-[#6B6B68]">Grazes</div>
                         <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
                           {hud.grazes}
                         </div>
                       </div>
                       {showMarks && (
-                        <div className="border-r border-[#E5E5E5]">
-                          <div className="text-[11px] text-[#737373]">Marks</div>
+                        <div className="border-r border-[#E6E6E2]">
+                          <div className="text-[11px] text-[#6B6B68]">Marks</div>
                           <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
                             {hud.zonesHit}
                           </div>
                         </div>
                       )}
                       {showKeys && (
-                        <div className="border-r border-[#E5E5E5]">
-                          <div className="text-[11px] text-[#737373]">Keys</div>
+                        <div className="border-r border-[#E6E6E2]">
+                          <div className="text-[11px] text-[#6B6B68]">Keys</div>
                           <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
                             {hud.keysHit}
                           </div>
                         </div>
                       )}
-                      <div className={drillStats.answered > 0 ? 'border-r border-[#E5E5E5]' : ''}>
-                        <div className="text-[11px] text-[#737373]">
+                      <div className={drillStats.answered > 0 ? 'border-r border-[#E6E6E2]' : ''}>
+                        <div className="text-[11px] text-[#6B6B68]">
                           {hud.dailyActive ? 'Daily Best' : 'Best'}
                         </div>
                         <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
@@ -1310,14 +1381,14 @@ export default function App() {
                       </div>
                       {drillStats.answered > 0 && (
                         <>
-                          <div className="border-r border-[#E5E5E5]">
-                            <div className="text-[11px] text-[#737373]">Acc</div>
+                          <div className="border-r border-[#E6E6E2]">
+                            <div className="text-[11px] text-[#6B6B68]">Acc</div>
                             <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
                               {drillAccuracy}%
                             </div>
                           </div>
                           <div>
-                            <div className="text-[11px] text-[#737373]">Avg</div>
+                            <div className="text-[11px] text-[#6B6B68]">Avg</div>
                             <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
                               {drillAvgMs}ms
                             </div>
@@ -1329,24 +1400,24 @@ export default function App() {
                 })()}
 
                 {hud.dailyActive ? (
-                  <div className="mt-3 text-xs font-mono tabular-nums text-[#404040]">
+                  <div className="mt-3 text-xs font-mono tabular-nums text-[#555552]">
                     <div className="flex items-center justify-center gap-3">
-                      <span className={hud.score >= hud.dailyTargetBronze ? 'text-[#9A3412] font-semibold' : 'text-[#A3A3A3]'}>
+                      <span className={hud.score >= hud.dailyTargetBronze ? 'text-[#9A3412] font-semibold' : 'text-[#A3A39E]'}>
                         B {hud.dailyTargetBronze}s
                       </span>
-                      <span className={hud.score >= hud.dailyTargetSilver ? 'text-[#404040] font-semibold' : 'text-[#A3A3A3]'}>
+                      <span className={hud.score >= hud.dailyTargetSilver ? 'text-[#3F3F46] font-semibold' : 'text-[#A3A39E]'}>
                         S {hud.dailyTargetSilver}s
                       </span>
-                      <span className={hud.score >= hud.dailyTargetGold ? 'text-[#B45309] font-semibold' : 'text-[#A3A3A3]'}>
+                      <span className={hud.score >= hud.dailyTargetGold ? 'text-[#B45309] font-semibold' : 'text-[#A3A39E]'}>
                         G {hud.dailyTargetGold}s
                       </span>
                     </div>
-                    <span className="block text-[11px] text-[#737373] mt-1">
+                    <span className="block text-[11px] text-[#6B6B68] mt-1">
                       {hud.dailyTitle} · {activeDailyStreak > 0 ? `${activeDailyStreak}d streak` : 'Reach Bronze to start streak'}
                     </span>
                   </div>
                 ) : hud.adaptiveEnabled ? (
-                  <p className="mt-3 text-xs font-mono tabular-nums text-[#404040]">
+                  <p className="mt-3 text-xs font-mono tabular-nums text-[#555552]">
                     Level {currentAdaptiveProfile.rating - currentAdaptiveProfile.lastDelta} →{' '}
                     <strong className="text-[#111111] font-semibold">
                       {currentAdaptiveProfile.rating}
@@ -1355,7 +1426,7 @@ export default function App() {
                       <span
                         className={`ml-1 font-semibold ${
                           currentAdaptiveProfile.lastDelta > 0
-                            ? 'text-[#15803D]'
+                            ? 'text-[#16A34A]'
                             : 'text-[#DC2626]'
                         }`}
                       >
@@ -1363,12 +1434,12 @@ export default function App() {
                         {currentAdaptiveProfile.lastDelta})
                       </span>
                     )}
-                    <span className="block text-[11px] text-[#737373] mt-0.5">
+                    <span className="block text-[11px] text-[#6B6B68] mt-0.5">
                       {currentAdaptiveProfile.lastReason}
                     </span>
                   </p>
                 ) : (
-                  <p className="mt-3 text-xs text-[#525252] font-mono">
+                  <p className="mt-3 text-xs text-[#6B6B68] font-mono">
                     Tier {hud.tierLabel} · {hud.tierName}
                     {hud.mapName ? ` · ${hud.mapName}` : ''}
                     {hud.isNewBest
@@ -1378,7 +1449,7 @@ export default function App() {
                 )}
 
                 {showBlueQuiz && (
-                  <div className="mt-3.5 bg-[#F7F7F5] border border-[#DFDFDB] px-3 py-2.5 text-left">
+                  <div className="mt-3.5 bg-[#F7F7F5] border border-[#E6E6E2] px-3 py-2.5 text-left">
                     {quizResult === null ? (
                       <form onSubmit={handleQuizSubmit} className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
@@ -1388,7 +1459,7 @@ export default function App() {
                           >
                             <span
                               aria-hidden="true"
-                              className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#BAE6FD] border-[1.5px] border-[#0284C7] text-[#0369A1] font-mono text-[10px] font-bold leading-none shrink-0"
+                              className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#EFF6FF] border-[1.5px] border-[#2563EB] text-[#2563EB] font-mono text-[10px] font-bold leading-none shrink-0"
                             >
                               +
                             </span>
@@ -1397,7 +1468,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={handleQuizSkip}
-                            className="text-[11px] font-mono text-[#737373] hover:text-[#111111] cursor-pointer whitespace-nowrap"
+                            className="text-[11px] font-mono text-[#6B6B68] hover:text-[#111111] cursor-pointer whitespace-nowrap"
                           >
                             Skip
                           </button>
@@ -1414,12 +1485,12 @@ export default function App() {
                             placeholder="Enter count"
                             value={quizInput}
                             onChange={(e) => setQuizInput(e.target.value)}
-                            className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-[#D4D4D0] rounded text-[13px] font-mono tabular-nums text-[#111111] placeholder:text-[#A3A3A3] focus:outline-none focus:border-[#0284C7]"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-[#D4D4D0] rounded text-[13px] font-mono tabular-nums text-[#111111] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#111111]"
                           />
                           <button
                             type="submit"
                             disabled={quizInput.trim() === ''}
-                            className="px-3 py-1.5 bg-[#0284C7] text-white text-xs font-medium rounded hover:bg-[#0369A1] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                            className="px-3 py-1.5 bg-[#111111] text-white text-xs font-medium rounded hover:bg-[#2A2A2A] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
                           >
                             Check
                           </button>
@@ -1443,7 +1514,7 @@ export default function App() {
                                 ? `Close — off by 1`
                                 : `Off by ${quizResult.diff}`}
                           </div>
-                          <div className="mt-0.5 text-[11px] font-mono text-[#525252] tabular-nums">
+                          <div className="mt-0.5 text-[11px] font-mono text-[#555552] tabular-nums">
                             {quizResult.diff === 0
                               ? savedStats.blueQuizStats.streak >= 2
                                 ? `${savedStats.blueQuizStats.streak} exact streak`
@@ -1451,7 +1522,7 @@ export default function App() {
                               : `Guessed ${quizResult.guess} · Actual: ${quizResult.actual}`}
                           </div>
                         </div>
-                        <div className="text-right font-mono text-[10.5px] text-[#737373] tabular-nums shrink-0">
+                        <div className="text-right font-mono text-[10.5px] text-[#6B6B68] tabular-nums shrink-0">
                           <div className="font-semibold text-[#111111]">
                             {savedStats.blueQuizStats.exact}/{savedStats.blueQuizStats.answered}
                           </div>
@@ -1485,7 +1556,7 @@ export default function App() {
                     type="button"
                     onClick={handleSaveLastRun}
                     disabled={isSavingVideo || !lastRecording}
-                    className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-[#F5F5F3] text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
+                    className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-[#F7F7F5] text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Download size={13} />
                     <span>
@@ -1496,7 +1567,7 @@ export default function App() {
                   </button>
                 )}
 
-                <p className="mt-2.5 font-mono text-[11px] text-[#737373]">
+                <p className="mt-2.5 font-mono text-[11px] text-[#6B6B68]">
                   {quizPending ? 'Enter to check · Esc to skip' : 'Press Space or Enter to restart'}
                 </p>
               </div>
@@ -1504,16 +1575,88 @@ export default function App() {
           )}
         </div>
 
+        {/* Hidden Death Screen Archive controls (appears once discovered via bottom easter egg) */}
+        {deathArchiveIndex !== null && (
+          <section className="mt-3 p-3 bg-white border border-[#111111] w-full max-w-[760px] mx-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E6E6E2]">
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-display text-sm font-bold text-[#111111]">
+                  {DEATH_STYLE_LABELS[DEATH_STYLES[deathArchiveIndex]]}
+                </span>
+                <span className="font-mono text-[11px] text-[#6B6B68] tabular-nums">
+                  {deathArchiveIndex + 1} / {DEATH_STYLES.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleStepArchive(-1)}
+                  aria-label="Previous death screen"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white text-[#111111] border border-[#D4D4D0] rounded hover:border-[#111111] transition-colors cursor-pointer"
+                >
+                  <ChevronLeft size={13} />
+                  <span>Prev</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReplayArchive}
+                  aria-label="Replay current death screen"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-[#111111] text-white border border-[#111111] rounded hover:bg-[#2A2A2A] transition-colors cursor-pointer"
+                >
+                  <RotateCcw size={12} />
+                  <span>Replay</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStepArchive(1)}
+                  aria-label="Next death screen"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white text-[#111111] border border-[#D4D4D0] rounded hover:border-[#111111] transition-colors cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ChevronRight size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExitArchive}
+                  aria-label="Exit death archive"
+                  className="inline-flex items-center justify-center w-7 h-7 ml-1 text-[#6B6B68] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {DEATH_STYLES.map((style, idx) => {
+                const active = idx === deathArchiveIndex;
+                return (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => handleOpenArchiveIndex(idx)}
+                    className={`px-2 py-1 font-mono text-[10.5px] rounded border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-[#F7F7F5] text-[#555552] border-[#DCDCD7] hover:border-[#111111] hover:text-[#111111]'
+                    }`}
+                  >
+                    {DEATH_STYLE_LABELS[style]}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* Dual-task Mind Drill selector + threat key (hidden cleanly in fullscreen while playing) */}
         {!isFullscreen && (
           <>
-            <section className="mt-4 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-3">
+            <section className="mt-4 pt-3 border-t border-[#DCDCD7] flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="text-xs font-medium text-[#111111] whitespace-nowrap">
                   Cognitive drill
                 </span>
                 <div
-                  className="inline-flex items-center p-0.5 bg-[#E4E4E0] rounded-md"
+                  className="inline-flex items-center p-0.5 bg-[#E6E6E2] rounded-md"
                   role="tablist"
                   aria-label="Cognitive drill mode"
                 >
@@ -1526,8 +1669,8 @@ export default function App() {
                       onClick={() => handleDrillModeChange(opt.value)}
                       className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         drillMode === opt.value
-                          ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
-                          : 'text-[#525252] hover:text-[#111111]'
+                          ? 'bg-white text-[#111111] shadow-xs'
+                          : 'text-[#555552] hover:text-[#111111]'
                       }`}
                     >
                       {opt.label}
@@ -1535,7 +1678,7 @@ export default function App() {
                   ))}
                 </div>
               </div>
-              <span className="text-[11px] font-mono text-[#666666]">
+              <span className="text-[11px] font-mono text-[#6B6B68]">
                 {drillMode === 'off'
                   ? 'F fullscreen · P pause · M mute'
                   : `${DRILL_OPTIONS.find((d) => d.value === drillMode)?.skill} · Answer with ← / → or A / D`}
@@ -1544,7 +1687,7 @@ export default function App() {
 
             {/* Below-arena threat key */}
             {hud.mode !== 'classic' ? (
-              <section className="mt-3 pt-3 border-t border-[#DFDFDB]">
+              <section className="mt-3 pt-3 border-t border-[#DCDCD7]">
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-3">
                   {ARCHETYPE_ORDER.map((type) => {
                     const meta = ARCHETYPE_META[type];
@@ -1567,13 +1710,13 @@ export default function App() {
                             </span>
                             <span
                               className={`font-mono text-[9.5px] leading-none shrink-0 ${
-                                meta.physics === 'phase' ? 'text-[#DC2626]' : 'text-[#737373]'
+                                meta.physics === 'phase' ? 'text-[#DC2626]' : 'text-[#6B6B68]'
                               }`}
                             >
                               {meta.physics}
                             </span>
                           </div>
-                          <p className="text-[11px] text-[#666666] leading-snug mt-0.5">
+                          <p className="text-[11px] text-[#6B6B68] leading-snug mt-0.5">
                             {meta.hint}
                           </p>
                         </div>
@@ -1583,23 +1726,23 @@ export default function App() {
                 </div>
               </section>
             ) : (
-              <section className="mt-3 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-2 text-xs text-[#525252]">
-                <span>Classic mode: flat gray spheres accelerate continuously from every edge and angle.</span>
-                <span className="font-mono text-[#737373]">P pause · M mute</span>
+              <section className="mt-3 pt-3 border-t border-[#DCDCD7] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6B68]">
+                <span>Classic mode: gray spheres accelerate continuously from every edge and angle.</span>
+                <span className="font-mono">P pause · M mute</span>
               </section>
             )}
 
             {/* Recent runs history + Save last run + Adaptive reset */}
             {(recentForMode.length > 0 || hud.adaptiveEnabled || (canRecordVideo && lastRecording)) && (
-              <section className="mt-3 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-[#666666] tabular-nums">
+              <section className="mt-3 pt-3 border-t border-[#DCDCD7] flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-[#6B6B68] tabular-nums">
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
                   {recentForMode.length > 0 && (
                     <>
-                      <span className="font-sans font-medium text-[#404040]">Recent</span>
+                      <span className="font-sans font-medium text-[#555552]">Recent</span>
                       {recentForMode.map((run) => (
                         <span key={run.id} className="whitespace-nowrap">
                           <strong className="text-[#111111] font-medium">{run.score.toFixed(1)}s</strong>
-                          <span className="text-[#A3A3A3] mx-1">/</span>
+                          <span className="text-[#C4C4BF] mx-1">/</span>
                           {run.adaptive && run.levelAfter !== undefined
                             ? `Lv ${run.levelAfter}`
                             : run.tierName}
@@ -1613,7 +1756,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleSaveLastRun}
-                      className="font-sans text-[11px] text-[#666666] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                      className="font-sans text-[11px] text-[#555552] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
                     >
                       Save last run (.{lastRecording.extension})
                     </button>
@@ -1622,7 +1765,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleResetAdaptive}
-                      className="font-sans text-[11px] text-[#666666] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                      className="font-sans text-[11px] text-[#555552] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
                     >
                       Reset level
                     </button>
@@ -1630,6 +1773,19 @@ export default function App() {
                 </div>
               </section>
             )}
+
+            {/* Subtle hidden easter egg button tucked quietly at the bottom */}
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                onClick={() => handleOpenArchiveIndex(deathArchiveIndex ?? 0)}
+                aria-label="Hidden death screen archive"
+                title="..."
+                className="px-2 py-1 font-mono text-[10px] tracking-widest text-[#111111] opacity-[0.14] hover:opacity-80 focus-visible:opacity-100 transition-opacity cursor-pointer select-none"
+              >
+                ◈
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -1637,17 +1793,17 @@ export default function App() {
       {/* Additions guide modal */}
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1.5px] p-3 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-3 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="additions-guide-title"
           onClick={() => setShowGuide(false)}
         >
           <div
-            className="w-full max-w-[440px] max-h-[calc(100dvh-24px)] flex flex-col bg-white border border-[#111111] p-4 sm:p-5 shadow-[0_12px_36px_rgba(0,0,0,0.12)]"
+            className="w-full max-w-[440px] max-h-[calc(100dvh-24px)] flex flex-col bg-white border border-[#111111] p-4 sm:p-5 shadow-[0_16px_48px_rgba(17,17,17,0.16)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-[#E5E5E5] shrink-0">
+            <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-[#E6E6E2] shrink-0">
               <div>
                 <h2
                   id="additions-guide-title"
@@ -1655,7 +1811,7 @@ export default function App() {
                 >
                   Toggleable additions
                 </h2>
-                <p className="mt-0.5 text-[11.5px] text-[#666666]">
+                <p className="mt-0.5 text-[11.5px] text-[#6B6B68]">
                   Mix and match any layer in Max or Classic.
                 </p>
               </div>
@@ -1663,21 +1819,21 @@ export default function App() {
                 type="button"
                 onClick={() => setShowGuide(false)}
                 aria-label="Close guide"
-                className="inline-flex items-center justify-center w-7 h-7 text-[#525252] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center w-7 h-7 text-[#6B6B68] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
               >
                 <X size={15} />
               </button>
             </div>
 
-            <div className="divide-y divide-[#EFEFEF] text-[12px] leading-snug overflow-y-auto min-h-0 pr-1">
+            <div className="divide-y divide-[#ECECE8] text-[12px] leading-snug overflow-y-auto min-h-0 pr-1">
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Adaptive</span>
-                  <span className="font-mono text-[10.5px] text-[#737373]">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68]">
                     {hud.adaptiveEnabled ? 'On' : 'Off'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   Scales threat speed, spawn rate, and wave variety per mode. Starts at 40s pace, climbs every second, and keeps a floor near your peak rating.
                 </p>
               </div>
@@ -1685,25 +1841,25 @@ export default function App() {
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Marks</span>
-                  <span className="font-mono text-[10.5px] text-[#737373]">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68]">
                     {hud.zonesEnabled ? 'On' : 'Off'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   Alternates one target at a time: a fast-bouncing{' '}
-                  <strong className="font-medium text-[#0284C7]">light-blue orb (+)</strong> and a{' '}
-                  <strong className="font-medium text-[#111111]">dashed zone</strong> placed away from you. Missing either ends the run immediately.
+                  <strong className="font-medium text-[#2563EB]">light-blue orb (+)</strong> and a{' '}
+                  <strong className="font-medium text-[#111111]">dashed target zone</strong> placed away from you. Missing either ends the run immediately.
                 </p>
               </div>
 
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Keys</span>
-                  <span className="font-mono text-[10.5px] text-[#737373]">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68]">
                     {hud.keysEnabled ? 'On' : 'Off'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   Shows <span className="font-mono text-[#111111]">W</span>,{' '}
                   <span className="font-mono text-[#111111]">A</span>,{' '}
                   <span className="font-mono text-[#111111]">S</span>, or{' '}
@@ -1714,11 +1870,11 @@ export default function App() {
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Maps</span>
-                  <span className="font-mono text-[10.5px] text-[#737373]">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68]">
                     {hud.mapsEnabled ? 'On' : 'Off'}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   Turns the square arena into procedural dungeon layouts (angled keeps, cross vaults, pillars, gatehouses, baffles). Solid balls bounce off walls while phasing threats slice straight through. Toggle off anytime for the classic open square.
                 </p>
               </div>
@@ -1726,11 +1882,11 @@ export default function App() {
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Daily challenge</span>
-                  <span className="font-mono text-[10.5px] text-[#737373]">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68]">
                     {dailyChallenge.displayDate}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   One deterministic seeded run per day with fixed modifiers and map. Reach Bronze, Silver, or Gold survival targets to keep your daily streak alive.
                 </p>
               </div>
@@ -1738,11 +1894,11 @@ export default function App() {
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Cognitive drill</span>
-                  <span className="font-mono text-[10.5px] text-[#737373] capitalize">
+                  <span className="font-mono text-[10.5px] text-[#6B6B68] capitalize">
                     {drillMode}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[#525252]">
+                <p className="mt-0.5 text-[#555552]">
                   Optional top bar (<span className="font-medium text-[#111111]">Math</span>,{' '}
                   <span className="font-medium text-[#111111]">Stroop</span>,{' '}
                   <span className="font-medium text-[#111111]">Recall</span>). Answer with{' '}
@@ -1754,8 +1910,8 @@ export default function App() {
               </div>
             </div>
 
-            <div className="pt-2.5 border-t border-[#E5E5E5] flex items-center justify-between gap-3 shrink-0">
-              <span className="font-mono text-[10px] text-[#737373]">
+            <div className="pt-2.5 border-t border-[#E6E6E2] flex items-center justify-between gap-3 shrink-0">
+              <span className="font-mono text-[10px] text-[#6B6B68]">
                 F fullscreen · P pause · M mute
               </span>
               <button
@@ -1773,19 +1929,19 @@ export default function App() {
       {/* Daily Challenge modal */}
       {showDaily && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1.5px] p-3 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-3 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-labelledby="daily-challenge-title"
           onClick={() => setShowDaily(false)}
         >
           <div
-            className="w-full max-w-[460px] bg-white border border-[#111111] p-5 shadow-[0_12px_36px_rgba(0,0,0,0.12)]"
+            className="w-full max-w-[460px] bg-white border border-[#111111] p-5 shadow-[0_16px_48px_rgba(17,17,17,0.16)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E5E5E5]">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E6E6E2]">
               <div>
-                <div className="flex items-center gap-2 font-mono text-[11px] text-[#737373]">
+                <div className="flex items-center gap-2 font-mono text-[11px] text-[#6B6B68]">
                   <span>Daily Challenge</span>
                   <span>·</span>
                   <span>{dailyChallenge.displayDate}</span>
@@ -1807,7 +1963,7 @@ export default function App() {
                 type="button"
                 onClick={() => setShowDaily(false)}
                 aria-label="Close daily challenge"
-                className="inline-flex items-center justify-center w-7 h-7 text-[#525252] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center w-7 h-7 text-[#6B6B68] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
               >
                 <X size={15} />
               </button>
@@ -1819,29 +1975,29 @@ export default function App() {
                 <div className="font-mono text-[11px] font-semibold text-[#111111]">
                   {dailyChallenge.modifiers.join(' · ')}
                 </div>
-                <p className="mt-1.5 text-[12px] text-[#525252] leading-snug">
+                <p className="mt-1.5 text-[12px] text-[#555552] leading-snug">
                   {dailyChallenge.ruleSummary}
                 </p>
                 {dailyChallenge.map && (
-                  <p className="mt-2 font-mono text-[10.5px] text-[#737373]">
+                  <p className="mt-2 font-mono text-[10.5px] text-[#6B6B68]">
                     Layout: {dailyChallenge.map.name} ({dailyChallenge.map.subtitle.toLowerCase()})
                   </p>
                 )}
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-3 border-t border-b border-[#E5E5E5] py-3 text-center font-mono tabular-nums">
+            <div className="mt-4 grid grid-cols-3 border-t border-b border-[#E6E6E2] py-3 text-center font-mono tabular-nums">
               {(['bronze', 'silver', 'gold'] as const).map((tier, idx) => {
                 const target = dailyChallenge.targets[tier];
                 const achieved = (todayDailyRecord?.bestScore ?? 0) >= target;
                 return (
                   <div
                     key={tier}
-                    className={idx < 2 ? 'border-r border-[#E5E5E5]' : ''}
+                    className={idx < 2 ? 'border-r border-[#E6E6E2]' : ''}
                   >
                     <div
                       className={`inline-flex items-center gap-1 text-[10.5px] uppercase tracking-wider ${
-                        achieved ? getMedalColorClass(tier) : 'text-[#737373]'
+                        achieved ? getMedalColorClass(tier) : 'text-[#6B6B68]'
                       }`}
                     >
                       <Trophy size={11} />
@@ -1856,7 +2012,7 @@ export default function App() {
             </div>
 
             <div className="mt-3 flex items-center justify-between gap-3">
-              <div className="font-mono text-[11px] text-[#525252] tabular-nums">
+              <div className="font-mono text-[11px] text-[#555552] tabular-nums">
                 {todayDailyRecord
                   ? `Best ${todayDailyRecord.bestScore.toFixed(1)}s · ${todayDailyRecord.attempts} ${todayDailyRecord.attempts === 1 ? 'try' : 'tries'}`
                   : 'Not attempted yet'}
@@ -1873,7 +2029,7 @@ export default function App() {
                       day.medal === 'gold'
                         ? 'bg-[#D97706] border-[#B45309]'
                         : day.medal === 'silver'
-                          ? 'bg-[#737373] border-[#404040]'
+                          ? 'bg-[#A1A1AA] border-[#52525B]'
                           : day.medal === 'bronze'
                             ? 'bg-[#C2410C] border-[#9A3412]'
                             : day.dateKey === dailyChallenge.dateKey
@@ -1886,7 +2042,7 @@ export default function App() {
             </div>
 
             <div className="mt-5 flex items-center justify-between gap-2">
-              <span className="font-mono text-[10.5px] text-[#737373]">
+              <span className="font-mono text-[10.5px] text-[#6B6B68]">
                 Seed #{dailyChallenge.seed.toString(16).slice(0, 6).toUpperCase()}
               </span>
               <div className="flex items-center gap-2">

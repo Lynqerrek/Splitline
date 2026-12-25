@@ -35,8 +35,8 @@ export const INITIAL_DRILL_STATS: DrillStats = {
 const STROOP_COLORS = [
   { name: 'RED', hex: '#DC2626' },
   { name: 'BLUE', hex: '#2563EB' },
-  { name: 'GREEN', hex: '#15803D' },
-  { name: 'BLACK', hex: '#111111' },
+  { name: 'GREEN', hex: '#16A34A' },
+  { name: 'AMBER', hex: '#D97706' },
 ];
 
 const RECALL_SYMBOLS = ['2', '4', '6', '7', '9', '▲', '■', '◆'];

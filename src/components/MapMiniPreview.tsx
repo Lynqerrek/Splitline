@@ -10,7 +10,7 @@ export function MapMiniPreview({ map, className = '' }: MapMiniPreviewProps) {
   return (
     <svg
       viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
-      className={`bg-white border-[1.5px] border-[#111111] shrink-0 ${className}`}
+      className={`bg-[#F7F7F5] border border-[#D4D4D0] shrink-0 ${className}`}
       aria-label={map ? `${map.name} layout preview` : 'Open arena layout preview'}
       role="img"
     >
@@ -23,25 +23,25 @@ export function MapMiniPreview({ map, className = '' }: MapMiniPreviewProps) {
               y={w.y}
               width={w.w}
               height={w.h}
-              fill="#DFDFDA"
+              fill="#111111"
               stroke="#111111"
-              strokeWidth={14}
+              strokeWidth={10}
             />
           ))}
           {map.triangles.map((t, i) => (
             <polygon
               key={`t-${i}`}
               points={`${t.ax},${t.ay} ${t.bx},${t.by} ${t.cx},${t.cy}`}
-              fill="#DFDFDA"
+              fill="#111111"
               stroke="#111111"
-              strokeWidth={14}
+              strokeWidth={10}
               strokeLinejoin="miter"
             />
           ))}
-          <circle cx={map.spawnX} cy={map.spawnY} r={24} fill="#111111" />
+          <circle cx={map.spawnX} cy={map.spawnY} r={22} fill="#DC2626" />
         </>
       ) : (
-        <circle cx={MAP_WIDTH / 2} cy={MAP_HEIGHT / 2} r={24} fill="#111111" />
+        <circle cx={MAP_WIDTH / 2} cy={MAP_HEIGHT / 2} r={22} fill="#DC2626" />
       )}
     </svg>
   );
