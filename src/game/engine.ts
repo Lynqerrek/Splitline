@@ -89,6 +89,7 @@ export interface EngineCallbacks {
     grazes: number;
     zonesHit: number;
     keysHit: number;
+    blueBallsSpawned: number;
     tierName: string;
     killedBy: BallArchetype | null;
     failReason: string | null;
@@ -136,6 +137,7 @@ export class MouseDashEngine {
   private zonesHit = 0;
   private zonesMissed = 0;
   private zoneStreak = 0;
+  private blueBallsSpawned = 0;
 
   // On-cursor WASD reaction prompt (wakes up idle left hand without shifting eyes)
   private keyPromptActive = false;
@@ -236,6 +238,7 @@ export class MouseDashEngine {
   private lastHudZonesHit = -1;
   private lastHudKeysEnabled: boolean | null = null;
   private lastHudKeysHit = -1;
+  private lastHudBlueBallsSpawned = -1;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -547,6 +550,7 @@ export class MouseDashEngine {
     this.zonesHit = 0;
     this.zonesMissed = 0;
     this.zoneStreak = 0;
+    this.blueBallsSpawned = 0;
     this.keyPromptActive = false;
     this.keyLastChar = null;
     this.keyPromptRespawnTimer = 1.1;
@@ -603,6 +607,7 @@ export class MouseDashEngine {
     this.failReason = null;
     this.waveBanner = null;
     this.waveBannerTimer = 0;
+    this.blueBallsSpawned = 0;
     this.telegraphs.length = 0;
     this.seedAttractBalls();
     this.needsRender = true;
@@ -918,6 +923,7 @@ export class MouseDashEngine {
     this.zoneTimeLeft = this.zoneDuration;
     this.activeMarkType = 'blue';
     this.zoneActive = true;
+    this.blueBallsSpawned += 1;
   }
 
   private spawnKeyPrompt() {
@@ -1473,6 +1479,7 @@ export class MouseDashEngine {
       grazes: this.grazes,
       zonesHit: this.zonesHit,
       keysHit: this.keysHit,
+      blueBallsSpawned: this.blueBallsSpawned,
       tierName,
       killedBy: killer ? killer.archetype : null,
       failReason,
@@ -2666,6 +2673,7 @@ export class MouseDashEngine {
       this.lastHudZonesHit === this.zonesHit &&
       this.lastHudKeysEnabled === this.keysEnabled &&
       this.lastHudKeysHit === this.keysHit &&
+      this.lastHudBlueBallsSpawned === this.blueBallsSpawned &&
       this.lastHudTier === tierIndex &&
       this.lastHudGrazes === this.grazes &&
       this.lastHudDashPct === dashPct &&
@@ -2687,6 +2695,7 @@ export class MouseDashEngine {
     this.lastHudZonesHit = this.zonesHit;
     this.lastHudKeysEnabled = this.keysEnabled;
     this.lastHudKeysHit = this.keysHit;
+    this.lastHudBlueBallsSpawned = this.blueBallsSpawned;
     this.lastHudTier = tierIndex;
     this.lastHudGrazes = this.grazes;
     this.lastHudDashPct = dashPct;
@@ -2741,6 +2750,7 @@ export class MouseDashEngine {
       keysHit: this.keysHit,
       keysMissed: this.keysMissed,
       keysStreak: this.keysStreak,
+      blueBallsSpawned: this.blueBallsSpawned,
     });
   }
 }

@@ -131,6 +131,7 @@ export interface HudSnapshot {
   keysHit: number;
   keysMissed: number;
   keysStreak: number;
+  blueBallsSpawned: number;
 }
 
 export interface RunRecord {
@@ -147,6 +148,14 @@ export interface RunRecord {
   levelAfter?: number;
 }
 
+export interface BlueQuizStats {
+  answered: number;
+  exact: number;
+  totalOffBy: number;
+  streak: number;
+  bestStreak: number;
+}
+
 export interface SavedStats {
   bestScores: Record<GameMode, number>;
   bestIq: Record<GameMode, number>;
@@ -158,4 +167,5 @@ export interface SavedStats {
   keysEnabled: boolean;
   muted: boolean;
   adaptiveProfiles: Record<GameMode, AdaptiveProfile>;
+  blueQuizStats: BlueQuizStats;
 }

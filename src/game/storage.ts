@@ -1,5 +1,5 @@
 import { DEFAULT_ADAPTIVE_PROFILE } from './adaptive';
-import { AdaptiveProfile, GameMode, RunRecord, SavedStats } from './types';
+import { AdaptiveProfile, BlueQuizStats, GameMode, RunRecord, SavedStats } from './types';
 
 const STORAGE_KEY = 'mousedash_iq_stats_v1';
 
@@ -31,6 +31,13 @@ function getDefaultStats(): SavedStats {
       iq_max: freshProfile(),
       classic: freshProfile(),
     },
+    blueQuizStats: {
+      answered: 0,
+      exact: 0,
+      totalOffBy: 0,
+      streak: 0,
+      bestStreak: 0,
+    },
   };
 }
 
@@ -56,6 +63,20 @@ function sanitizeAdaptiveProfile(raw: unknown): AdaptiveProfile {
       typeof p.lastReason === 'string' && p.lastReason.length > 0
         ? p.lastReason
         : DEFAULT_ADAPTIVE_PROFILE.lastReason,
+  };
+}
+
+function sanitizeBlueQuizStats(raw: unknown): BlueQuizStats {
+  if (!raw || typeof raw !== 'object') {
+    return { answered: 0, exact: 0, totalOffBy: 0, streak: 0, bestStreak: 0 };
+  }
+  const s = raw as Partial<BlueQuizStats>;
+  return {
+    answered: Math.max(0, Number(s.answered) || 0),
+    exact: Math.max(0, Number(s.exact) || 0),
+    totalOffBy: Math.max(0, Number(s.totalOffBy) || 0),
+    streak: Math.max(0, Number(s.streak) || 0),
+    bestStreak: Math.max(0, Number(s.bestStreak) || 0),
   };
 }
 
@@ -135,6 +156,7 @@ export function loadSavedStats(): SavedStats {
         iq_max: sanitizeAdaptiveProfile(rawProfiles.iq_max ?? legacyProfile),
         classic: sanitizeAdaptiveProfile(rawProfiles.classic),
       },
+      blueQuizStats: sanitizeBlueQuizStats(parsed.blueQuizStats),
     };
   } catch {
     return getDefaultStats();
@@ -188,4 +210,22 @@ export function recordRun(
 
   saveStats(next);
   return { stats: next, isNewBest };
+}
+
+export function recordBlueQuizAnswer(current: SavedStats, diff: number): SavedStats {
+  const prev = current.blueQuizStats;
+  const isExact = diff === 0;
+  const nextStreak = isExact ? prev.streak + 1 : 0;
+  const next: SavedStats = {
+    ...current,
+    blueQuizStats: {
+      answered: prev.answered + 1,
+      exact: prev.exact + (isExact ? 1 : 0),
+      totalOffBy: prev.totalOffBy + diff,
+      streak: nextStreak,
+      bestStreak: Math.max(prev.bestStreak, nextStreak),
+    },
+  };
+  saveStats(next);
+  return next;
 }

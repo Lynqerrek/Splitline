@@ -13,7 +13,7 @@ import {
 import { ARCHETYPE_META } from './game/difficulty';
 import { ARENA_HEIGHT, ARENA_WIDTH, MouseDashEngine } from './game/engine';
 import { RunRecorder, SavedRecording } from './game/recorder';
-import { loadSavedStats, recordRun, saveStats } from './game/storage';
+import { loadSavedStats, recordBlueQuizAnswer, recordRun, saveStats } from './game/storage';
 import { BallArchetype, GameMode, HudSnapshot, SavedStats } from './game/types';
 
 const ARCHETYPE_ORDER: Exclude<BallArchetype, 'shard'>[] = [
@@ -70,6 +70,7 @@ const INITIAL_HUD: HudSnapshot = {
   keysHit: 0,
   keysMissed: 0,
   keysStreak: 0,
+  blueBallsSpawned: 0,
 };
 
 function formatTime(sec: number): string {
@@ -124,6 +125,10 @@ export default function App() {
   const [isSavingVideo, setIsSavingVideo] = useState(false);
   const [videoExt, setVideoExt] = useState<'mp4' | 'webm'>('mp4');
   const [canRecordVideo, setCanRecordVideo] = useState(false);
+  const [quizInput, setQuizInput] = useState('');
+  const [quizResult, setQuizResult] = useState<{ guess: number; actual: number; diff: number } | null>(null);
+  const [quizSkipped, setQuizSkipped] = useState(false);
+  const quizInputRef = useRef<HTMLInputElement | null>(null);
 
   const drillModeRef = useRef<DrillMode>(drillMode);
   drillModeRef.current = drillMode;
@@ -131,6 +136,17 @@ export default function App() {
   drillPromptRef.current = drillPrompt;
   const drillStatsRef = useRef<DrillStats>(drillStats);
   drillStatsRef.current = drillStats;
+
+  const showBlueQuiz = hud.state === 'GAME_OVER' && hud.blueBallsSpawned > 0 && !quizSkipped;
+  const quizPending = showBlueQuiz && quizResult === null;
+
+  useEffect(() => {
+    if (!quizPending) return;
+    const id = window.setTimeout(() => {
+      quizInputRef.current?.focus({ preventScroll: true });
+    }, 40);
+    return () => window.clearTimeout(id);
+  }, [quizPending]);
 
   useEffect(() => {
     soundEngine.setMuted(savedStats.muted);
@@ -333,6 +349,9 @@ export default function App() {
   }, []);
 
   const handleStart = useCallback(() => {
+    setQuizInput('');
+    setQuizResult(null);
+    setQuizSkipped(false);
     resetDrillSession(drillModeRef.current);
     engineRef.current?.startGame();
     recorderRef.current?.start();
@@ -349,9 +368,34 @@ export default function App() {
   }, []);
 
   const handleReturnTitle = useCallback(() => {
+    setQuizInput('');
+    setQuizResult(null);
+    setQuizSkipped(false);
     setDrillPrompt(null);
     recorderRef.current?.abort();
     engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleQuizSubmit = useCallback(
+    (e?: React.FormEvent) => {
+      e?.preventDefault();
+      if (hud.state !== 'GAME_OVER' || hud.blueBallsSpawned <= 0 || quizResult !== null) return;
+      const trimmed = quizInput.trim();
+      if (trimmed === '') return;
+      const parsed = Math.max(0, Math.round(Number(trimmed)));
+      if (!Number.isFinite(parsed)) return;
+      const actual = hud.blueBallsSpawned;
+      const diff = Math.abs(parsed - actual);
+      setQuizResult({ guess: parsed, actual, diff });
+      setSavedStats((prev) => recordBlueQuizAnswer(prev, diff));
+      quizInputRef.current?.blur();
+    },
+    [hud.state, hud.blueBallsSpawned, quizInput, quizResult],
+  );
+
+  const handleQuizSkip = useCallback(() => {
+    setQuizSkipped(true);
+    quizInputRef.current?.blur();
   }, []);
 
   const handleSaveLastRun = useCallback(() => {
@@ -429,18 +473,29 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const isInputFocused = target?.tagName === 'INPUT';
+
       if (
-        e.code === 'Space' ||
-        key === 'arrowup' ||
-        key === 'arrowdown' ||
-        key === 'arrowleft' ||
-        key === 'arrowright'
+        !isInputFocused &&
+        (e.code === 'Space' ||
+          key === 'arrowup' ||
+          key === 'arrowdown' ||
+          key === 'arrowleft' ||
+          key === 'arrowright')
       ) {
         e.preventDefault();
       }
 
       if (key === 'escape' && showGuide) {
         setShowGuide(false);
+        return;
+      }
+
+      if (isInputFocused && hud.state === 'GAME_OVER') {
+        if (key === 'escape' && quizPending) {
+          handleQuizSkip();
+        }
         return;
       }
 
@@ -487,7 +542,15 @@ export default function App() {
       }
 
       if (hud.state === 'GAME_OVER') {
+        if (quizPending && key === 'escape') {
+          handleQuizSkip();
+          return;
+        }
         if (e.code === 'Space' || key === 'enter' || key === 'r') {
+          if (quizPending && key === 'enter') {
+            handleQuizSubmit();
+            return;
+          }
           handleStart();
         } else if (key === 'escape') {
           if (isFullscreen && !document.fullscreenElement) {
@@ -510,7 +573,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.state, isFullscreen, showGuide, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute]);
+  }, [hud.state, isFullscreen, showGuide, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit]);
 
   // Track pointer globally during active play
   useEffect(() => {
@@ -916,8 +979,8 @@ export default function App() {
 
           {/* GAME OVER overlay */}
           {hud.state === 'GAME_OVER' && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/74 backdrop-blur-[1.5px] p-6">
-              <div className="w-full max-w-[360px] bg-white border border-[#111111] p-6 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+            <div className="absolute inset-0 flex items-center justify-center bg-white/74 backdrop-blur-[1.5px] p-4 sm:p-6">
+              <div className="w-full max-w-[368px] bg-white border border-[#111111] p-5 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
                 <p className="font-mono text-xs text-[#DC2626] font-medium">
                   {hud.isNewBest
                     ? 'New personal best'
@@ -1023,11 +1086,96 @@ export default function App() {
                   </p>
                 )}
 
-                <div className="mt-5 flex items-center justify-center gap-2">
+                {showBlueQuiz && (
+                  <div className="mt-3.5 bg-[#F7F7F5] border border-[#DFDFDB] px-3 py-2.5 text-left">
+                    {quizResult === null ? (
+                      <form onSubmit={handleQuizSubmit} className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="blue-orb-quiz-input"
+                            className="inline-flex items-center gap-2 text-[12px] font-medium text-[#111111]"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#BAE6FD] border-[1.5px] border-[#0284C7] text-[#0369A1] font-mono text-[10px] font-bold leading-none shrink-0"
+                            >
+                              +
+                            </span>
+                            <span>How many blue orbs spawned?</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={handleQuizSkip}
+                            className="text-[11px] font-mono text-[#737373] hover:text-[#111111] cursor-pointer whitespace-nowrap"
+                          >
+                            Skip
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            ref={quizInputRef}
+                            id="blue-orb-quiz-input"
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={999}
+                            step={1}
+                            placeholder="Enter count"
+                            value={quizInput}
+                            onChange={(e) => setQuizInput(e.target.value)}
+                            className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-[#D4D4D0] rounded text-[13px] font-mono tabular-nums text-[#111111] placeholder:text-[#A3A3A3] focus:outline-none focus:border-[#0284C7]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={quizInput.trim() === ''}
+                            className="px-3 py-1.5 bg-[#0284C7] text-white text-xs font-medium rounded hover:bg-[#0369A1] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Check
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div
+                            className={`text-[12px] font-semibold font-mono ${
+                              quizResult.diff === 0
+                                ? 'text-[#15803D]'
+                                : quizResult.diff === 1
+                                  ? 'text-[#B45309]'
+                                  : 'text-[#DC2626]'
+                            }`}
+                          >
+                            {quizResult.diff === 0
+                              ? `Exact! ${quizResult.actual} / ${quizResult.actual}`
+                              : quizResult.diff === 1
+                                ? `Close — off by 1`
+                                : `Off by ${quizResult.diff}`}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono text-[#525252] tabular-nums">
+                            {quizResult.diff === 0
+                              ? savedStats.blueQuizStats.streak >= 2
+                                ? `${savedStats.blueQuizStats.streak} exact streak`
+                                : 'Sharp tracking'
+                              : `Guessed ${quizResult.guess} · Actual: ${quizResult.actual}`}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-[10.5px] text-[#737373] tabular-nums shrink-0">
+                          <div className="font-semibold text-[#111111]">
+                            {savedStats.blueQuizStats.exact}/{savedStats.blueQuizStats.answered}
+                          </div>
+                          <div>exact</div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-4 flex items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={handleStart}
-                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw size={14} />
                     <span>Play Again</span>
@@ -1035,7 +1183,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleReturnTitle}
-                    className="px-4 py-2.5 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer whitespace-nowrap"
+                    className="px-4 py-2 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Menu
                   </button>
@@ -1046,7 +1194,7 @@ export default function App() {
                     type="button"
                     onClick={handleSaveLastRun}
                     disabled={isSavingVideo || !lastRecording}
-                    className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#F5F5F3] text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
+                    className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-[#F5F5F3] text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Download size={13} />
                     <span>
@@ -1057,8 +1205,8 @@ export default function App() {
                   </button>
                 )}
 
-                <p className="mt-3 font-mono text-[11px] text-[#737373]">
-                  Press Space or Enter to restart
+                <p className="mt-2.5 font-mono text-[11px] text-[#737373]">
+                  {quizPending ? 'Enter to check · Esc to skip' : 'Press Space or Enter to restart'}
                 </p>
               </div>
             </div>

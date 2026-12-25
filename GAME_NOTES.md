@@ -5,7 +5,7 @@
 - Player: black circle (`r=10.5`), 1:1 pointer tracking, clamped inside arena.
 - Spawn grace: `0.55s`. Hit forgiveness: `1.6px`. Graze ring: `+22px` around contact radius.
 - No dash/invincibility.
-- Keys: `W/A/S/D` (on-cursor prompt when Keys ON), `←/→` (`A/D` when Keys OFF) for Cognitive Drill, `F` fullscreen, `P` pause, `M` mute, `Space/Enter/R` restart on Game Over, `Esc` close modal / pause.
+- Keys: `W/A/S/D` (on-cursor prompt when Keys ON), `←/→` (`A/D` when Keys OFF) for Cognitive Drill, `F` fullscreen, `P` pause, `M` mute, `Space/Enter/R` restart on Game Over (after quiz is answered/skipped), `Esc` close modal / skip quiz / pause.
 - Score: survival time in seconds (`0.1s` precision).
 
 ## Modes (`Max | Classic`)
@@ -66,7 +66,12 @@
   - `Stroop`: ink color matches color word (`RED/BLUE/GREEN/BLACK`).
   - `Recall`: 1-back symbol match (`2,4,6,7,9,▲,■,◆`; first item baseline).
 
+## Post-Run Blue Orb Recall Quiz
+- Trigger: shown on Game Over only when `blueBallsSpawned >= 1` (counts only light-blue catch orbs that actually spawned during that active run; reset on start/menu).
+- Input: auto-focused numeric input asking for the total blue orbs spawned. `Enter` / `Check` submits; `Esc` / `Skip` bypasses so `Space`/`Enter`/`R` restarts normally (restart shortcuts are ignored while the input is focused).
+- Feedback: `Exact!` (`diff=0`, green), `Close — off by 1` (`diff=1`, amber), or `Off by N` (`diff>=2`, red), plus current exact streak and cumulative `exact/answered`.
+
 ## Recording & Storage
 - Recording: WebCodecs H.264 + `mp4-muxer` (`fastStart: 'in-memory'`, even `760x600`, zero-based monotonic microsecond timestamps, `600ms` Game Over tail frame). Non-timesliced `.webm` fallback.
-- Storage key: `mousedash_iq_stats_v1` in `localStorage` (best scores/grazes, recent 10 runs, mode, toggles, mute, per-mode `adaptiveProfiles`).
+- Storage key: `mousedash_iq_stats_v1` in `localStorage` (best scores/grazes, recent 10 runs, mode, toggles, mute, per-mode `adaptiveProfiles`, `blueQuizStats`).
 - In-app guide modal: `?` button in header.
