@@ -132,6 +132,15 @@ export interface HudSnapshot {
   keysMissed: number;
   keysStreak: number;
   blueBallsSpawned: number;
+  mapsEnabled: boolean;
+  mapName: string | null;
+  mapSeed: number;
+  dailyActive: boolean;
+  dailyDateKey: string | null;
+  dailyTitle: string | null;
+  dailyTargetBronze: number;
+  dailyTargetSilver: number;
+  dailyTargetGold: number;
 }
 
 export interface RunRecord {
@@ -146,6 +155,25 @@ export interface RunRecord {
   tierName: string;
   timestamp: number;
   levelAfter?: number;
+  mapName?: string;
+  dailyDateKey?: string;
+}
+
+export interface DailyRecord {
+  dateKey: string;
+  bestScore: number;
+  bestGrazes: number;
+  attempts: number;
+  completed: boolean; // true once >= bronze target
+  medal: 'none' | 'bronze' | 'silver' | 'gold';
+  lastPlayedAt: number;
+}
+
+export interface DailyStats {
+  records: Record<string, DailyRecord>;
+  currentStreak: number;
+  bestStreak: number;
+  lastCompletedDate: string | null;
 }
 
 export interface BlueQuizStats {
@@ -165,7 +193,9 @@ export interface SavedStats {
   adaptiveEnabled: boolean;
   zonesEnabled: boolean;
   keysEnabled: boolean;
+  mapsEnabled: boolean;
   muted: boolean;
   adaptiveProfiles: Record<GameMode, AdaptiveProfile>;
   blueQuizStats: BlueQuizStats;
+  dailyStats: DailyStats;
 }

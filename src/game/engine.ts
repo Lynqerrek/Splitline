@@ -7,6 +7,7 @@ import {
   pickAdaptiveArchetype,
 } from './adaptive';
 import { soundEngine } from './audio';
+import { DailyChallenge } from './daily';
 import {
   calculateIqScore,
   getSpawnInterval,
@@ -14,6 +15,15 @@ import {
   getTierForTime,
   pickArchetype,
 } from './difficulty';
+import {
+  createSeededRng,
+  generateProceduralMap,
+  isPointClearInMap,
+  MapKind,
+  movePlayerWithMapCollision,
+  ProceduralMap,
+  resolveCircleMapCollision,
+} from './maps';
 import {
   Ball,
   BallArchetype,
@@ -93,6 +103,9 @@ export interface EngineCallbacks {
     tierName: string;
     killedBy: BallArchetype | null;
     failReason: string | null;
+    mapName: string | null;
+    dailyDateKey: string | null;
+    dailyTitle: string | null;
   }) => void;
   onFrameRendered?: (dt: number) => void;
 }
@@ -119,6 +132,21 @@ export class MouseDashEngine {
   private adaptiveEnabled: boolean = true;
   private zonesEnabled: boolean = true;
   private keysEnabled: boolean = true;
+  private mapsEnabled: boolean = true;
+  private mapSeed: number = (Date.now() ^ 0x5f3759df) >>> 0;
+  private activeMap: ProceduralMap | null = null;
+  private hatchPattern: CanvasPattern | null = null;
+  private dailyChallenge: DailyChallenge | null = null;
+  private rng: () => number = Math.random;
+  private savedUserConfig: {
+    mode: GameMode;
+    adaptiveEnabled: boolean;
+    zonesEnabled: boolean;
+    keysEnabled: boolean;
+    mapsEnabled: boolean;
+    activeMap: ProceduralMap | null;
+    mapSeed: number;
+  } | null = null;
   private bestScores: Record<GameMode, number> = { iq_max: 0, classic: 0 };
   private isNewBest: boolean = false;
 
@@ -239,6 +267,11 @@ export class MouseDashEngine {
   private lastHudKeysEnabled: boolean | null = null;
   private lastHudKeysHit = -1;
   private lastHudBlueBallsSpawned = -1;
+  private lastHudMapsEnabled: boolean | null = null;
+  private lastHudMapName: string | null = null;
+  private lastHudMapSeed = -1;
+  private lastHudDailyActive: boolean | null = null;
+  private lastHudDailyDateKey: string | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -247,6 +280,7 @@ export class MouseDashEngine {
     initialAdaptiveEnabled: boolean,
     initialZonesEnabled: boolean,
     initialKeysEnabled: boolean,
+    initialMapsEnabled: boolean,
     bestScores: Record<GameMode, number>,
     initialAdaptive?: { rating: number; lastDelta: number; lastReason: string },
   ) {
@@ -263,6 +297,7 @@ export class MouseDashEngine {
     this.adaptiveEnabled = initialAdaptiveEnabled;
     this.zonesEnabled = initialZonesEnabled;
     this.keysEnabled = initialKeysEnabled;
+    this.mapsEnabled = initialMapsEnabled;
     this.bestScores = { ...bestScores };
     if (initialAdaptive) {
       this.adaptiveBaseRating = initialAdaptive.rating;
@@ -270,8 +305,39 @@ export class MouseDashEngine {
       this.adaptiveLastReason = initialAdaptive.lastReason;
     }
 
+    this.hatchPattern = this.createHatchPattern();
+    this.activeMap = generateProceduralMap(this.mapSeed);
+
     this.configureCanvasSize();
     this.seedAttractBalls();
+  }
+
+  private createHatchPattern(): CanvasPattern | null {
+    if (typeof document === 'undefined') return null;
+    const tile = document.createElement('canvas');
+    tile.width = 12;
+    tile.height = 12;
+    const tctx = tile.getContext('2d');
+    if (!tctx) return null;
+    tctx.fillStyle = '#E6E6E1';
+    tctx.fillRect(0, 0, 12, 12);
+    tctx.strokeStyle = '#CECEC7';
+    tctx.lineWidth = 1.25;
+    tctx.beginPath();
+    tctx.moveTo(-2, 10);
+    tctx.lineTo(10, -2);
+    tctx.moveTo(2, 14);
+    tctx.lineTo(14, 2);
+    tctx.stroke();
+    return this.ctx.createPattern(tile, 'repeat');
+  }
+
+  private getActiveMap(): ProceduralMap | null {
+    return this.mapsEnabled ? this.activeMap : null;
+  }
+
+  public getCurrentMap(): ProceduralMap | null {
+    return this.getActiveMap();
   }
 
   public configureCanvasSize() {
@@ -488,6 +554,75 @@ export class MouseDashEngine {
     this.pushHud(true);
   }
 
+  public setMapsEnabled(enabled: boolean) {
+    this.mapsEnabled = enabled;
+    if (enabled && !this.activeMap) {
+      this.activeMap = generateProceduralMap(this.mapSeed);
+    }
+    if (this.state === 'TITLE_MENU') {
+      this.seedAttractBalls();
+    }
+    this.needsRender = true;
+    this.pushHud(true);
+  }
+
+  public rerollMap() {
+    if (this.dailyChallenge) return;
+    const prevKind: MapKind | undefined = this.activeMap?.kind;
+    let nextSeed = ((Math.random() * 0xffffffff) >>> 0) || 1;
+    let candidate = generateProceduralMap(nextSeed);
+    for (let i = 0; i < 6 && prevKind && candidate.kind === prevKind; i++) {
+      nextSeed = ((nextSeed * 1664525 + 1013904223) >>> 0) || 1;
+      candidate = generateProceduralMap(nextSeed);
+    }
+    this.mapSeed = candidate.seed;
+    this.activeMap = candidate;
+    if (this.state === 'TITLE_MENU') {
+      this.seedAttractBalls();
+    }
+    this.needsRender = true;
+    this.pushHud(true);
+  }
+
+  public startDailyChallenge(challenge: DailyChallenge) {
+    if (!this.savedUserConfig) {
+      this.savedUserConfig = {
+        mode: this.mode,
+        adaptiveEnabled: this.adaptiveEnabled,
+        zonesEnabled: this.zonesEnabled,
+        keysEnabled: this.keysEnabled,
+        mapsEnabled: this.mapsEnabled,
+        activeMap: this.activeMap,
+        mapSeed: this.mapSeed,
+      };
+    }
+    this.dailyChallenge = challenge;
+    this.mode = challenge.mode;
+    this.adaptiveEnabled = false;
+    this.zonesEnabled = challenge.zonesEnabled;
+    this.keysEnabled = challenge.keysEnabled;
+    this.mapsEnabled = challenge.mapsEnabled;
+    this.activeMap = challenge.map;
+    this.mapSeed = challenge.map?.seed ?? challenge.seed;
+    this.startGame();
+  }
+
+  public exitDailyChallenge() {
+    if (this.savedUserConfig) {
+      this.mode = this.savedUserConfig.mode;
+      this.adaptiveEnabled = this.savedUserConfig.adaptiveEnabled;
+      this.zonesEnabled = this.savedUserConfig.zonesEnabled;
+      this.keysEnabled = this.savedUserConfig.keysEnabled;
+      this.mapsEnabled = this.savedUserConfig.mapsEnabled;
+      this.activeMap = this.savedUserConfig.activeMap;
+      this.mapSeed = this.savedUserConfig.mapSeed;
+      this.savedUserConfig = null;
+    }
+    this.dailyChallenge = null;
+    this.rng = Math.random;
+    this.returnToTitle();
+  }
+
   public handleKeyPromptInput(rawKey: string): boolean {
     if (!this.keysEnabled || this.state !== 'PLAYING') return false;
     const key = rawKey.toLowerCase();
@@ -514,6 +649,17 @@ export class MouseDashEngine {
     soundEngine.unlock();
     soundEngine.playStart();
     this.boundsDirty = true;
+
+    // Seed RNG identically on retries of the daily challenge
+    if (this.dailyChallenge) {
+      this.rng = createSeededRng(this.dailyChallenge.seed);
+      this.activeMap = this.dailyChallenge.map;
+    } else {
+      this.rng = Math.random;
+      if (this.mapsEnabled && !this.activeMap) {
+        this.activeMap = generateProceduralMap(this.mapSeed);
+      }
+    }
 
     this.state = 'PLAYING';
     this.elapsed = 0;
@@ -561,12 +707,20 @@ export class MouseDashEngine {
     this.clearBalls();
     this.telegraphs.length = 0;
 
+    const map = this.getActiveMap();
     if (!this.pointerInside) {
-      this.targetX = ARENA_WIDTH / 2;
-      this.targetY = ARENA_HEIGHT / 2;
+      this.targetX = map ? map.spawnX : ARENA_WIDTH / 2;
+      this.targetY = map ? map.spawnY : ARENA_HEIGHT / 2;
     }
-    this.playerX = clamp(this.targetX, PLAYER_RADIUS, ARENA_WIDTH - PLAYER_RADIUS);
-    this.playerY = clamp(this.targetY, PLAYER_RADIUS, ARENA_HEIGHT - PLAYER_RADIUS);
+    let startX = clamp(this.targetX, PLAYER_RADIUS, ARENA_WIDTH - PLAYER_RADIUS);
+    let startY = clamp(this.targetY, PLAYER_RADIUS, ARENA_HEIGHT - PLAYER_RADIUS);
+    if (map) {
+      const resolved = resolveCircleMapCollision(startX, startY, PLAYER_RADIUS + 1, map);
+      startX = clamp(resolved.x, PLAYER_RADIUS, ARENA_WIDTH - PLAYER_RADIUS);
+      startY = clamp(resolved.y, PLAYER_RADIUS, ARENA_HEIGHT - PLAYER_RADIUS);
+    }
+    this.playerX = startX;
+    this.playerY = startY;
     this.playerPrevX = this.playerX;
     this.playerPrevY = this.playerY;
     this.playerVx = 0;
@@ -601,6 +755,18 @@ export class MouseDashEngine {
   }
 
   public returnToTitle() {
+    if (this.dailyChallenge && this.savedUserConfig) {
+      this.mode = this.savedUserConfig.mode;
+      this.adaptiveEnabled = this.savedUserConfig.adaptiveEnabled;
+      this.zonesEnabled = this.savedUserConfig.zonesEnabled;
+      this.keysEnabled = this.savedUserConfig.keysEnabled;
+      this.mapsEnabled = this.savedUserConfig.mapsEnabled;
+      this.activeMap = this.savedUserConfig.activeMap;
+      this.mapSeed = this.savedUserConfig.mapSeed;
+      this.savedUserConfig = null;
+    }
+    this.dailyChallenge = null;
+    this.rng = Math.random;
     this.state = 'TITLE_MENU';
     this.killedBy = null;
     this.killerBallId = null;
@@ -636,20 +802,28 @@ export class MouseDashEngine {
   private seedAttractBalls() {
     this.clearBalls();
     this.telegraphs.length = 0;
-    this.playerX = ARENA_WIDTH / 2;
-    this.playerY = ARENA_HEIGHT / 2;
-    this.targetX = ARENA_WIDTH / 2;
-    this.targetY = ARENA_HEIGHT / 2;
+    const map = this.getActiveMap();
+    this.playerX = map ? map.spawnX : ARENA_WIDTH / 2;
+    this.playerY = map ? map.spawnY : ARENA_HEIGHT / 2;
+    this.targetX = this.playerX;
+    this.targetY = this.playerY;
 
     for (let i = 0; i < 14; i++) {
       const b = this.populateEdgeBall(this.allocBall(), 'standard', 0.88);
       const advance = Math.random() * 2.4;
       b.x += b.vx * advance;
       b.y += b.vy * advance;
-      if (b.x > 16 && b.x < ARENA_WIDTH - 16 && b.y > 16 && b.y < ARENA_HEIGHT - 16) {
+      if (
+        b.x > 16 &&
+        b.x < ARENA_WIDTH - 16 &&
+        b.y > 16 &&
+        b.y < ARENA_HEIGHT - 16 &&
+        (!map || isPointClearInMap(b.x, b.y, b.radius + 4, map))
+      ) {
         const dx = b.x - this.playerX;
         const dy = b.y - this.playerY;
         if (dx * dx + dy * dy > ATTRACT_SAFE_DIST_SQ) {
+          b.hasEntered = true;
           this.balls.push(b);
           continue;
         }
@@ -682,11 +856,19 @@ export class MouseDashEngine {
       this.scoreText = `Score: ${this.elapsed.toFixed(1)}`;
     }
 
-    // Update player position (1:1 immediate feel)
+    // Update player position with smooth wall sliding on procedural maps
     this.playerPrevX = this.playerX;
     this.playerPrevY = this.playerY;
-    this.playerX = this.targetX;
-    this.playerY = this.targetY;
+    const moved = movePlayerWithMapCollision(
+      this.playerX,
+      this.playerY,
+      this.targetX,
+      this.targetY,
+      PLAYER_RADIUS,
+      this.getActiveMap(),
+    );
+    this.playerX = moved.x;
+    this.playerY = moved.y;
 
     // Smooth instantaneous velocity for Seeker prediction
     const invDt = 1 / dt;
@@ -788,7 +970,7 @@ export class MouseDashEngine {
           ? 'standard'
           : isAdaptive
             ? pickAdaptiveArchetype(effectiveRating)
-            : pickArchetype(this.elapsed, this.mode);
+            : pickArchetype(this.elapsed, this.mode, this.rng);
       this.spawnByArchetype(archetype, speedMult);
 
       const doubleChance = adaptiveParams
@@ -796,7 +978,7 @@ export class MouseDashEngine {
         : this.mode === 'classic'
           ? clamp((effectiveTime - 14) / 70, 0.16, 0.52)
           : clamp((effectiveTime - 24) / 85, 0.14, 0.4);
-      if (Math.random() < doubleChance) {
+      if (this.rng() < doubleChance) {
         this.spawnStandardBall(false);
       }
     }
@@ -809,7 +991,7 @@ export class MouseDashEngine {
         const nextWaveGap = adaptiveParams
           ? adaptiveParams.waveGap
           : Math.max(4.6, 7.8 - this.elapsed * 0.08);
-        this.waveTimer = nextWaveGap + Math.random() * 1.1;
+        this.waveTimer = nextWaveGap + this.rng() * 1.1;
       }
     }
 
@@ -833,17 +1015,23 @@ export class MouseDashEngine {
     const pad = 68;
     const minPlayerDist = 220;
     const minPlayerDistSq = minPlayerDist * minPlayerDist;
+    const map = this.getActiveMap();
     let bestX = ARENA_WIDTH - clamp(this.playerX, pad, ARENA_WIDTH - pad);
     let bestY = ARENA_HEIGHT - clamp(this.playerY, pad, ARENA_HEIGHT - pad);
+    if (map && !isPointClearInMap(bestX, bestY, 34, map)) {
+      bestX = map.spawnX;
+      bestY = map.spawnY;
+    }
     let bestScore = -Infinity;
 
-    for (let t = 0; t < 16; t++) {
-      const cx = pad + Math.random() * (ARENA_WIDTH - pad * 2);
-      const cy = pad + Math.random() * (ARENA_HEIGHT - pad * 2);
+    for (let t = 0; t < 32; t++) {
+      const cx = pad + this.rng() * (ARENA_WIDTH - pad * 2);
+      const cy = pad + this.rng() * (ARENA_HEIGHT - pad * 2);
+      if (map && !isPointClearInMap(cx, cy, 34, map)) continue;
       const dx = cx - this.playerX;
       const dy = cy - this.playerY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < minPlayerDistSq && t < 12) continue;
+      if (distSq < minPlayerDistSq && t < 20) continue;
 
       let nearby = 0;
       for (let i = 0; i < this.balls.length; i++) {
@@ -855,7 +1043,7 @@ export class MouseDashEngine {
         }
       }
       // Favor positions far from player with clear landing space
-      const candidateScore = Math.sqrt(distSq) * 0.6 - nearby * 60 + Math.random() * 40;
+      const candidateScore = Math.sqrt(distSq) * 0.6 - nearby * 60 + this.rng() * 40;
       if (candidateScore > bestScore) {
         bestScore = candidateScore;
         bestX = cx;
@@ -878,17 +1066,23 @@ export class MouseDashEngine {
     const pad = 54;
     const minPlayerDist = 210;
     const minPlayerDistSq = minPlayerDist * minPlayerDist;
+    const map = this.getActiveMap();
     let bestX = ARENA_WIDTH - clamp(this.playerX, pad, ARENA_WIDTH - pad);
     let bestY = ARENA_HEIGHT - clamp(this.playerY, pad, ARENA_HEIGHT - pad);
+    if (map && !isPointClearInMap(bestX, bestY, 28, map)) {
+      bestX = map.spawnX;
+      bestY = map.spawnY;
+    }
     let bestScore = -Infinity;
 
-    for (let t = 0; t < 16; t++) {
-      const cx = pad + Math.random() * (ARENA_WIDTH - pad * 2);
-      const cy = pad + Math.random() * (ARENA_HEIGHT - pad * 2);
+    for (let t = 0; t < 32; t++) {
+      const cx = pad + this.rng() * (ARENA_WIDTH - pad * 2);
+      const cy = pad + this.rng() * (ARENA_HEIGHT - pad * 2);
+      if (map && !isPointClearInMap(cx, cy, 28, map)) continue;
       const dx = cx - this.playerX;
       const dy = cy - this.playerY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < minPlayerDistSq && t < 12) continue;
+      if (distSq < minPlayerDistSq && t < 20) continue;
 
       let nearby = 0;
       for (let i = 0; i < this.balls.length; i++) {
@@ -900,7 +1094,7 @@ export class MouseDashEngine {
         }
       }
       // Favor clear open space away from the player so it feels fair to chase
-      const candidateScore = Math.sqrt(distSq) * 0.45 - nearby * 75 + Math.random() * 45;
+      const candidateScore = Math.sqrt(distSq) * 0.45 - nearby * 75 + this.rng() * 45;
       if (candidateScore > bestScore) {
         bestScore = candidateScore;
         bestX = cx;
@@ -910,9 +1104,9 @@ export class MouseDashEngine {
 
     // Move briskly along a crossing path so catching it feels distinct from static zones
     const angleToPlayer = Math.atan2(this.playerY - bestY, this.playerX - bestX);
-    const side = Math.random() < 0.5 ? 1 : -1;
-    const moveAngle = angleToPlayer + side * (0.95 + (Math.random() - 0.5) * 0.65);
-    const speed = 185 + Math.random() * 45 + Math.min(60, this.zoneStreak * 8);
+    const side = this.rng() < 0.5 ? 1 : -1;
+    const moveAngle = angleToPlayer + side * (0.95 + (this.rng() - 0.5) * 0.65);
+    const speed = 185 + this.rng() * 45 + Math.min(60, this.zoneStreak * 8);
 
     this.zoneX = bestX;
     this.zoneY = bestY;
@@ -927,10 +1121,10 @@ export class MouseDashEngine {
   }
 
   private spawnKeyPrompt() {
-    let pick: 'w' | 'a' | 's' | 'd' = KEY_PROMPTS[(Math.random() * 4) | 0];
+    let pick: 'w' | 'a' | 's' | 'd' = KEY_PROMPTS[(this.rng() * 4) | 0];
     if (pick === this.keyLastChar) {
       const idx = KEY_PROMPTS.indexOf(pick);
-      pick = KEY_PROMPTS[(idx + 1 + ((Math.random() * 3) | 0)) & 3];
+      pick = KEY_PROMPTS[(idx + 1 + ((this.rng() * 3) | 0)) & 3];
     }
     this.keyPromptChar = pick;
     this.keyLastChar = pick;
@@ -974,7 +1168,7 @@ export class MouseDashEngine {
       return;
     }
 
-    // Gently bounce light-blue catch ball off arena walls so it never leaves unfairly
+    // Gently bounce light-blue catch ball off arena edges AND dungeon walls
     if (this.activeMarkType === 'blue') {
       const r = this.zoneRadius;
       this.zoneX += this.zoneVx * dt;
@@ -992,6 +1186,19 @@ export class MouseDashEngine {
       } else if (this.zoneY + r > ARENA_HEIGHT - 8 && this.zoneVy > 0) {
         this.zoneY = ARENA_HEIGHT - r - 8;
         this.zoneVy = -this.zoneVy;
+      }
+      const map = this.getActiveMap();
+      if (map) {
+        const res = resolveCircleMapCollision(this.zoneX, this.zoneY, r, map);
+        if (res.hit) {
+          this.zoneX = res.x;
+          this.zoneY = res.y;
+          const vn = this.zoneVx * res.nx + this.zoneVy * res.ny;
+          if (vn < 0) {
+            this.zoneVx -= 2 * vn * res.nx;
+            this.zoneVy -= 2 * vn * res.ny;
+          }
+        }
       }
     }
 
@@ -1036,9 +1243,20 @@ export class MouseDashEngine {
       this.balls.push(this.populateEdgeBall(this.allocBall(), 'standard', 0.78));
     }
 
+    const map = this.getActiveMap();
+    const baseCx = map ? map.spawnX : ARENA_WIDTH / 2;
+    const baseCy = map ? map.spawnY : ARENA_HEIGHT / 2;
     const t = performance.now() * 0.001;
-    this.playerX = ARENA_WIDTH / 2 + Math.sin(t * 0.65) * 34;
-    this.playerY = ARENA_HEIGHT / 2 + Math.sin(t * 1.3) * 18;
+    const moved = movePlayerWithMapCollision(
+      this.playerX,
+      this.playerY,
+      baseCx + Math.sin(t * 0.65) * 28,
+      baseCy + Math.sin(t * 1.3) * 16,
+      PLAYER_RADIUS,
+      map,
+    );
+    this.playerX = moved.x;
+    this.playerY = moved.y;
 
     for (let i = this.balls.length - 1; i >= 0; i--) {
       const b = this.balls[i];
@@ -1047,6 +1265,27 @@ export class MouseDashEngine {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.age += dt;
+      if (
+        !b.hasEntered &&
+        b.x > b.radius &&
+        b.x < ARENA_WIDTH - b.radius &&
+        b.y > b.radius &&
+        b.y < ARENA_HEIGHT - b.radius
+      ) {
+        b.hasEntered = true;
+      }
+      if (map && b.hasEntered && b.age < 7) {
+        const res = resolveCircleMapCollision(b.x, b.y, b.radius, map);
+        if (res.hit) {
+          b.x = res.x;
+          b.y = res.y;
+          const vn = b.vx * res.nx + b.vy * res.ny;
+          if (vn < 0) {
+            b.vx -= 2 * vn * res.nx;
+            b.vy -= 2 * vn * res.ny;
+          }
+        }
+      }
       if (b.x < -80 || b.x > ARENA_WIDTH + 80 || b.y < -80 || b.y > ARENA_HEIGHT + 80) {
         this.recycleBallAt(i);
       }
@@ -1244,6 +1483,30 @@ export class MouseDashEngine {
         if (bounced) {
           b.bouncesLeft -= 1;
           soundEngine.playBounce();
+        }
+      }
+
+      // Solid balls bounce cleanly off procedural dungeon walls; phasing threats pass straight through
+      const activeMap = this.getActiveMap();
+      if (
+        activeMap &&
+        b.hasEntered &&
+        this.isSolidArchetype(b.archetype) &&
+        (b.archetype === 'bouncer' ? b.bouncesLeft > 0 : b.age < b.maxAge * 0.65)
+      ) {
+        const res = resolveCircleMapCollision(b.x, b.y, b.radius, activeMap);
+        if (res.hit) {
+          b.x = res.x;
+          b.y = res.y;
+          const vn = b.vx * res.nx + b.vy * res.ny;
+          if (vn < 0) {
+            b.vx -= 2 * vn * res.nx;
+            b.vy -= 2 * vn * res.ny;
+            if (b.archetype === 'bouncer') {
+              b.bouncesLeft -= 1;
+              soundEngine.playBounce();
+            }
+          }
         }
       }
 
@@ -1466,7 +1729,7 @@ export class MouseDashEngine {
       mode: this.mode,
     });
 
-    this.isNewBest = finalScore > this.bestScores[this.mode];
+    this.isNewBest = !this.dailyChallenge && finalScore > this.bestScores[this.mode];
     if (this.isNewBest) {
       this.bestScores[this.mode] = finalScore;
     }
@@ -1483,6 +1746,9 @@ export class MouseDashEngine {
       tierName,
       killedBy: killer ? killer.archetype : null,
       failReason,
+      mapName: this.getActiveMap()?.name ?? null,
+      dailyDateKey: this.dailyChallenge?.dateKey ?? null,
+      dailyTitle: this.dailyChallenge?.title ?? null,
     });
 
     this.pushHud(true);
@@ -1651,7 +1917,7 @@ export class MouseDashEngine {
       if (counts[i] <= threshold) eligibleCount += 1;
     }
 
-    let pickIdx = (Math.random() * eligibleCount) | 0;
+    let pickIdx = (this.rng() * eligibleCount) | 0;
     let chosen = 0;
     for (let i = 0; i < 12; i++) {
       if (counts[i] <= threshold) {
@@ -1666,17 +1932,45 @@ export class MouseDashEngine {
     const col = chosen & 3;
     const row = (chosen / 4) | 0;
     return {
-      x: (col + 0.14 + Math.random() * 0.72) * cellW,
-      y: (row + 0.14 + Math.random() * 0.72) * cellH,
+      x: (col + 0.14 + this.rng() * 0.72) * cellW,
+      y: (row + 0.14 + this.rng() * 0.72) * cellH,
     };
   }
 
   private pickEdgeSpawn(pad: number): { x: number; y: number } {
-    const edge = (Math.random() * 4) | 0;
-    if (edge === 0) return { x: 24 + Math.random() * (ARENA_WIDTH - 48), y: -pad };
-    if (edge === 1) return { x: ARENA_WIDTH + pad, y: 24 + Math.random() * (ARENA_HEIGHT - 48) };
-    if (edge === 2) return { x: 24 + Math.random() * (ARENA_WIDTH - 48), y: ARENA_HEIGHT + pad };
-    return { x: -pad, y: 24 + Math.random() * (ARENA_HEIGHT - 48) };
+    const map = this.getActiveMap();
+    for (let tries = 0; tries < 14; tries++) {
+      const edge = (this.rng() * 4) | 0;
+      let sx = 0;
+      let sy = 0;
+      let checkX = 0;
+      let checkY = 0;
+      if (edge === 0) {
+        sx = 24 + this.rng() * (ARENA_WIDTH - 48);
+        sy = -pad;
+        checkX = sx;
+        checkY = 26;
+      } else if (edge === 1) {
+        sx = ARENA_WIDTH + pad;
+        sy = 24 + this.rng() * (ARENA_HEIGHT - 48);
+        checkX = ARENA_WIDTH - 26;
+        checkY = sy;
+      } else if (edge === 2) {
+        sx = 24 + this.rng() * (ARENA_WIDTH - 48);
+        sy = ARENA_HEIGHT + pad;
+        checkX = sx;
+        checkY = ARENA_HEIGHT - 26;
+      } else {
+        sx = -pad;
+        sy = 24 + this.rng() * (ARENA_HEIGHT - 48);
+        checkX = 26;
+        checkY = sy;
+      }
+      if (!map || isPointClearInMap(checkX, checkY, 18, map)) {
+        return { x: sx, y: sy };
+      }
+    }
+    return { x: ARENA_WIDTH / 2, y: -pad };
   }
 
   private populateEdgeBall(b: Ball, archetype: BallArchetype, speedMult: number): Ball {
@@ -1694,7 +1988,7 @@ export class MouseDashEngine {
     const len = Math.sqrt(dx * dx + dy * dy) || 1;
     const dirX = dx / len;
     const dirY = dy / len;
-    const base = (135 + Math.random() * 95) * speedMult;
+    const base = (135 + this.rng() * 95) * speedMult;
 
     b.id = this.nextId++;
     b.archetype = archetype;
@@ -1846,7 +2140,7 @@ export class MouseDashEngine {
     const maxChoices = this.adaptiveEnabled
       ? getAdaptiveWaveMaxChoices(this.getEffectiveRating())
       : 9;
-    const pick = (Math.random() * maxChoices) | 0;
+    const pick = (this.rng() * maxChoices) | 0;
     const gapWidth = 86;
 
     if (pick === 0) {
@@ -2057,12 +2351,67 @@ export class MouseDashEngine {
     return b;
   }
 
+  private renderMap(ctx: CanvasRenderingContext2D, map: ProceduralMap) {
+    // Subtle architectural floor dot grid for spatial orientation
+    ctx.fillStyle = '#ECECE7';
+    for (let gx = 38; gx < ARENA_WIDTH; gx += 38) {
+      for (let gy = 38; gy < ARENA_HEIGHT; gy += 38) {
+        ctx.fillRect(gx - 1, gy - 1, 2, 2);
+      }
+    }
+
+    // Soft architectural ground shadow
+    ctx.fillStyle = 'rgba(17, 17, 17, 0.08)';
+    for (let i = 0; i < map.walls.length; i++) {
+      const w = map.walls[i];
+      ctx.fillRect(w.x + 3, w.y + 3, w.w, w.h);
+    }
+    for (let i = 0; i < map.triangles.length; i++) {
+      const t = map.triangles[i];
+      ctx.beginPath();
+      ctx.moveTo(t.ax + 3, t.ay + 3);
+      ctx.lineTo(t.bx + 3, t.by + 3);
+      ctx.lineTo(t.cx + 3, t.cy + 3);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Hatched concrete dungeon walls with crisp dark ink border
+    const fill = this.hatchPattern ?? '#E6E6E1';
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2;
+
+    for (let i = 0; i < map.walls.length; i++) {
+      const w = map.walls[i];
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+      ctx.strokeRect(w.x, w.y, w.w, w.h);
+    }
+
+    for (let i = 0; i < map.triangles.length; i++) {
+      const t = map.triangles[i];
+      ctx.beginPath();
+      ctx.moveTo(t.ax, t.ay);
+      ctx.lineTo(t.bx, t.by);
+      ctx.lineTo(t.cx, t.cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
   private render() {
     const ctx = this.ctx;
 
     // Opaque pure white fill
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    // Procedural dungeon shape / walls (beneath threats so balls always stay crisp)
+    const activeMap = this.getActiveMap();
+    if (activeMap) {
+      this.renderMap(ctx, activeMap);
+    }
 
     // Remote target zone (drawn cleanly beneath balls so threats remain readable)
     if (
@@ -2489,6 +2838,15 @@ export class MouseDashEngine {
         ctx.fillText(this.waveBanner, ARENA_WIDTH - 14, 14);
       }
 
+      // Draw subtle bottom-left map label during active play
+      if (activeMap && this.state === 'PLAYING') {
+        ctx.font = '500 11px "IBM Plex Mono", ui-monospace, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = 'rgba(82, 82, 82, 0.72)';
+        ctx.fillText(activeMap.name, 14, ARENA_HEIGHT - 10);
+      }
+
       // Draw tier progress hairline directly on canvas (zero DOM reflow/repaint)
       if (this.state === 'PLAYING') {
         const progress = this.adaptiveEnabled
@@ -2664,6 +3022,12 @@ export class MouseDashEngine {
     const muted = soundEngine.isMuted();
     const best = this.bestScores[this.mode];
 
+    const currentMap = this.getActiveMap();
+    const mapName = currentMap?.name ?? null;
+    const mapSeed = currentMap?.seed ?? this.mapSeed;
+    const dailyActive = this.dailyChallenge !== null;
+    const dailyDateKey = this.dailyChallenge?.dateKey ?? null;
+
     if (
       !force &&
       this.lastHudState === this.state &&
@@ -2674,6 +3038,11 @@ export class MouseDashEngine {
       this.lastHudKeysEnabled === this.keysEnabled &&
       this.lastHudKeysHit === this.keysHit &&
       this.lastHudBlueBallsSpawned === this.blueBallsSpawned &&
+      this.lastHudMapsEnabled === this.mapsEnabled &&
+      this.lastHudMapName === mapName &&
+      this.lastHudMapSeed === mapSeed &&
+      this.lastHudDailyActive === dailyActive &&
+      this.lastHudDailyDateKey === dailyDateKey &&
       this.lastHudTier === tierIndex &&
       this.lastHudGrazes === this.grazes &&
       this.lastHudDashPct === dashPct &&
@@ -2696,6 +3065,11 @@ export class MouseDashEngine {
     this.lastHudKeysEnabled = this.keysEnabled;
     this.lastHudKeysHit = this.keysHit;
     this.lastHudBlueBallsSpawned = this.blueBallsSpawned;
+    this.lastHudMapsEnabled = this.mapsEnabled;
+    this.lastHudMapName = mapName;
+    this.lastHudMapSeed = mapSeed;
+    this.lastHudDailyActive = dailyActive;
+    this.lastHudDailyDateKey = dailyDateKey;
     this.lastHudTier = tierIndex;
     this.lastHudGrazes = this.grazes;
     this.lastHudDashPct = dashPct;
@@ -2751,6 +3125,15 @@ export class MouseDashEngine {
       keysMissed: this.keysMissed,
       keysStreak: this.keysStreak,
       blueBallsSpawned: this.blueBallsSpawned,
+      mapsEnabled: this.mapsEnabled,
+      mapName,
+      mapSeed,
+      dailyActive,
+      dailyDateKey,
+      dailyTitle: this.dailyChallenge?.title ?? null,
+      dailyTargetBronze: this.dailyChallenge?.targets.bronze ?? 0,
+      dailyTargetSilver: this.dailyChallenge?.targets.silver ?? 0,
+      dailyTargetGold: this.dailyChallenge?.targets.gold ?? 0,
     });
   }
 }

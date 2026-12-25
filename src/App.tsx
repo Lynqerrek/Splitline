@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { Calendar, Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Shuffle, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import { ArchetypeGlyph } from './components/ArchetypeGlyph';
+import { MapMiniPreview } from './components/MapMiniPreview';
 import { DEFAULT_ADAPTIVE_PROFILE, updateAdaptiveProfile } from './game/adaptive';
 import { soundEngine } from './game/audio';
 import {
@@ -10,10 +11,26 @@ import {
   DrillStats,
   INITIAL_DRILL_STATS,
 } from './game/cognitive';
+import {
+  buildDailyChallenge,
+  DailyChallenge,
+  DailyMedal,
+  formatDisplayDate,
+  getLocalDateKey,
+  getMedalForScore,
+  getPreviousDateKey,
+} from './game/daily';
 import { ARCHETYPE_META } from './game/difficulty';
 import { ARENA_HEIGHT, ARENA_WIDTH, MouseDashEngine } from './game/engine';
 import { RunRecorder, SavedRecording } from './game/recorder';
-import { loadSavedStats, recordBlueQuizAnswer, recordRun, saveStats } from './game/storage';
+import {
+  getActiveDailyStreak,
+  loadSavedStats,
+  recordBlueQuizAnswer,
+  recordDailyRun,
+  recordRun,
+  saveStats,
+} from './game/storage';
 import { BallArchetype, GameMode, HudSnapshot, SavedStats } from './game/types';
 
 const ARCHETYPE_ORDER: Exclude<BallArchetype, 'shard'>[] = [
@@ -71,7 +88,30 @@ const INITIAL_HUD: HudSnapshot = {
   keysMissed: 0,
   keysStreak: 0,
   blueBallsSpawned: 0,
+  mapsEnabled: true,
+  mapName: null,
+  mapSeed: 0,
+  dailyActive: false,
+  dailyDateKey: null,
+  dailyTitle: null,
+  dailyTargetBronze: 0,
+  dailyTargetSilver: 0,
+  dailyTargetGold: 0,
 };
+
+function getMedalLabel(medal: DailyMedal): string {
+  if (medal === 'gold') return 'Gold';
+  if (medal === 'silver') return 'Silver';
+  if (medal === 'bronze') return 'Bronze';
+  return 'Unclaimed';
+}
+
+function getMedalColorClass(medal: DailyMedal): string {
+  if (medal === 'gold') return 'text-[#B45309]';
+  if (medal === 'silver') return 'text-[#525252]';
+  if (medal === 'bronze') return 'text-[#9A3412]';
+  return 'text-[#737373]';
+}
 
 function formatTime(sec: number): string {
   return `${sec.toFixed(1)}s`;
@@ -104,6 +144,7 @@ export default function App() {
       adaptiveEnabled: savedStats.adaptiveEnabled,
       zonesEnabled: savedStats.zonesEnabled,
       keysEnabled: savedStats.keysEnabled,
+      mapsEnabled: savedStats.mapsEnabled,
       bestScore: savedStats.bestScores[savedStats.preferredMode],
       muted: savedStats.muted,
       adaptiveLevel: initialProfile.rating,
@@ -118,6 +159,19 @@ export default function App() {
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const [showDaily, setShowDaily] = useState(false);
+  const [dailyDateKey] = useState<string>(() => getLocalDateKey());
+  const dailyChallenge = useMemo<DailyChallenge>(
+    () => buildDailyChallenge(dailyDateKey),
+    [dailyDateKey],
+  );
+  const dailyChallengeRef = useRef<DailyChallenge>(dailyChallenge);
+  dailyChallengeRef.current = dailyChallenge;
+  const [lastDailyOutcome, setLastDailyOutcome] = useState<{
+    medal: DailyMedal;
+    isNewBest: boolean;
+    newlyCompleted: boolean;
+  } | null>(null);
   const [drillMode, setDrillMode] = useState<DrillMode>('off');
   const [drillPrompt, setDrillPrompt] = useState<DrillPrompt | null>(null);
   const [drillStats, setDrillStats] = useState<DrillStats>(INITIAL_DRILL_STATS);
@@ -272,6 +326,34 @@ export default function App() {
         },
         onGameOver: (summary) => {
           const currentStats = statsRef.current;
+
+          if (summary.dailyDateKey) {
+            const challenge = dailyChallengeRef.current;
+            const medal = getMedalForScore(summary.score, challenge.targets);
+            const { stats, isNewDailyBest, newlyCompleted } = recordDailyRun(currentStats, {
+              dateKey: summary.dailyDateKey,
+              score: summary.score,
+              grazes: summary.grazes,
+              medal,
+              mode: summary.mode,
+              iqScore: summary.iqScore,
+              tierName: summary.tierName,
+              mapName: summary.mapName ?? undefined,
+              zonesHit: summary.zonesHit,
+              keysHit: summary.keysHit,
+            });
+            setLastDailyOutcome({
+              medal,
+              isNewBest: isNewDailyBest,
+              newlyCompleted,
+            });
+            setSavedStats(stats);
+            lastRunLabelRef.current = `daily-${summary.dailyDateKey}`;
+            recorderRef.current?.stopWithTail(summary.score, 600);
+            return;
+          }
+
+          setLastDailyOutcome(null);
           const nextAdaptive = summary.adaptive
             ? updateAdaptiveProfile(currentStats.adaptiveProfiles[summary.mode], {
                 survival: summary.score,
@@ -293,6 +375,7 @@ export default function App() {
               keysHit: summary.keysHit,
               tierName: summary.tierName,
               levelAfter: nextAdaptive?.rating,
+              mapName: summary.mapName ?? undefined,
             },
             nextAdaptive,
           );
@@ -311,6 +394,7 @@ export default function App() {
       statsRef.current.adaptiveEnabled,
       statsRef.current.zonesEnabled,
       statsRef.current.keysEnabled,
+      statsRef.current.mapsEnabled,
       statsRef.current.bestScores,
       statsRef.current.adaptiveProfiles[statsRef.current.preferredMode],
     );
@@ -352,8 +436,21 @@ export default function App() {
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
+    setLastDailyOutcome(null);
     resetDrillSession(drillModeRef.current);
     engineRef.current?.startGame();
+    recorderRef.current?.start();
+  }, [resetDrillSession]);
+
+  const handleStartDaily = useCallback(() => {
+    setShowDaily(false);
+    setQuizInput('');
+    setQuizResult(null);
+    setQuizSkipped(false);
+    setLastDailyOutcome(null);
+    resetDrillSession('off');
+    setDrillMode('off');
+    engineRef.current?.startDailyChallenge(dailyChallengeRef.current);
     recorderRef.current?.start();
   }, [resetDrillSession]);
 
@@ -371,6 +468,7 @@ export default function App() {
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
+    setLastDailyOutcome(null);
     setDrillPrompt(null);
     recorderRef.current?.abort();
     engineRef.current?.returnToTitle();
@@ -442,6 +540,20 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleMaps = useCallback(() => {
+    setSavedStats((prev) => {
+      const nextEnabled = !prev.mapsEnabled;
+      const next: SavedStats = { ...prev, mapsEnabled: nextEnabled };
+      saveStats(next);
+      engineRef.current?.setMapsEnabled(nextEnabled);
+      return next;
+    });
+  }, []);
+
+  const handleRerollMap = useCallback(() => {
+    engineRef.current?.rerollMap();
+  }, []);
+
   const handleResetAdaptive = useCallback(() => {
     const fresh = { ...DEFAULT_ADAPTIVE_PROFILE, recentSurvivals: [] };
     setSavedStats((prev) => {
@@ -489,6 +601,11 @@ export default function App() {
 
       if (key === 'escape' && showGuide) {
         setShowGuide(false);
+        return;
+      }
+
+      if (key === 'escape' && showDaily) {
+        setShowDaily(false);
         return;
       }
 
@@ -563,6 +680,7 @@ export default function App() {
       }
 
       if (hud.state === 'TITLE_MENU') {
+        if (showDaily || showGuide) return;
         if (e.code === 'Space' || key === 'enter') {
           handleStart();
         } else if (key === 'escape' && isFullscreen && !document.fullscreenElement) {
@@ -573,7 +691,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.state, isFullscreen, showGuide, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit]);
+  }, [hud.state, isFullscreen, showGuide, showDaily, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit]);
 
   // Track pointer globally during active play
   useEffect(() => {
@@ -601,8 +719,28 @@ export default function App() {
 
   const bestForMode = savedStats.bestScores[hud.mode];
   const currentAdaptiveProfile = savedStats.adaptiveProfiles[hud.mode];
+  const todayDailyRecord = savedStats.dailyStats.records[dailyChallenge.dateKey];
+  const activeDailyStreak = useMemo(
+    () => getActiveDailyStreak(savedStats.dailyStats, dailyChallenge.dateKey),
+    [savedStats.dailyStats, dailyChallenge.dateKey],
+  );
+  const last7Days = useMemo(() => {
+    const out: { dateKey: string; label: string; medal: DailyMedal; completed: boolean }[] = [];
+    let cursor = dailyChallenge.dateKey;
+    for (let i = 0; i < 7; i++) {
+      const rec = savedStats.dailyStats.records[cursor];
+      out.unshift({
+        dateKey: cursor,
+        label: formatDisplayDate(cursor),
+        medal: rec?.medal ?? 'none',
+        completed: Boolean(rec?.completed),
+      });
+      cursor = getPreviousDateKey(cursor);
+    }
+    return out;
+  }, [dailyChallenge.dateKey, savedStats.dailyStats.records]);
   const recentForMode = useMemo(
-    () => savedStats.recentRuns.filter((r) => r.mode === hud.mode).slice(0, 4),
+    () => savedStats.recentRuns.filter((r) => r.mode === hud.mode && !r.dailyDateKey).slice(0, 4),
     [savedStats.recentRuns, hud.mode],
   );
   const drillAccuracy =
@@ -640,8 +778,9 @@ export default function App() {
               Splitline
             </h1>
             <span className="font-mono text-xs text-[#6B7280] whitespace-nowrap shrink-0">
-              {hud.mode === 'iq_max' ? 'Max' : 'Classic'}
-              {hud.adaptiveEnabled ? ' · Adaptive' : ''}
+              {hud.dailyActive
+                ? `Daily · ${hud.dailyTitle ?? dailyChallenge.title}`
+                : `${hud.mode === 'iq_max' ? 'Max' : 'Classic'}${hud.adaptiveEnabled ? ' · Adaptive' : ''}`}
             </span>
           </div>
 
@@ -727,13 +866,43 @@ export default function App() {
                   aria-checked={hud.keysEnabled}
                   onClick={handleToggleKeys}
                   title="Press W, A, S, or D when shown on your cursor dot"
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     hud.keysEnabled
                       ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
                       : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
                   }`}
                 >
                   Keys {hud.keysEnabled ? 'On' : 'Off'}
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hud.mapsEnabled}
+                  onClick={handleToggleMaps}
+                  title="Toggle procedural dungeon shapes and walls on/off"
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    hud.mapsEnabled
+                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
+                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                  }`}
+                >
+                  Maps {hud.mapsEnabled ? 'On' : 'Off'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowDaily(true)}
+                  aria-label="Open daily challenge"
+                  title={`Daily Challenge · ${dailyChallenge.displayDate}`}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    todayDailyRecord?.completed
+                      ? 'bg-white text-[#15803D] border-[#86EFAC] hover:border-[#15803D]'
+                      : 'bg-white text-[#111111] border-[#D4D4D0] hover:border-[#111111]'
+                  }`}
+                >
+                  <Calendar size={13} />
+                  <span>Daily</span>
                 </button>
               </>
             )}
@@ -775,24 +944,69 @@ export default function App() {
             isFullscreen ? 'mb-1.5 max-w-[1000px]' : 'mb-2'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <span>
-              Best <strong className="font-semibold text-[#111111]">{formatTime(bestForMode)}</strong>
-            </span>
-            <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
-            {hud.adaptiveEnabled ? (
-              <span>
-                Level{' '}
-                <strong className="font-semibold text-[#111111]">{hud.adaptiveLevel}</strong>
-              </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {hud.dailyActive ? (
+              <>
+                <span>
+                  Daily Best{' '}
+                  <strong className="font-semibold text-[#111111]">
+                    {formatTime(todayDailyRecord?.bestScore ?? 0)}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span>
+                  Targets{' '}
+                  <strong className="font-semibold text-[#111111]">
+                    {hud.dailyTargetBronze}/{hud.dailyTargetSilver}/{hud.dailyTargetGold}s
+                  </strong>
+                </span>
+                {hud.mapName && (
+                  <>
+                    <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                    <span>{hud.mapName}</span>
+                  </>
+                )}
+              </>
             ) : (
-              <span>
-                Tier {hud.tierLabel}{' '}
-                <strong className="font-semibold text-[#111111]">{hud.tierName}</strong>
-              </span>
+              <>
+                <span>
+                  Best <strong className="font-semibold text-[#111111]">{formatTime(bestForMode)}</strong>
+                </span>
+                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                {hud.adaptiveEnabled ? (
+                  <span>
+                    Level{' '}
+                    <strong className="font-semibold text-[#111111]">{hud.adaptiveLevel}</strong>
+                  </span>
+                ) : (
+                  <span>
+                    Tier {hud.tierLabel}{' '}
+                    <strong className="font-semibold text-[#111111]">{hud.tierName}</strong>
+                  </span>
+                )}
+                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                <span>{hud.speedMultiplier.toFixed(2)}×</span>
+                {hud.mapsEnabled && hud.mapName && (
+                  <>
+                    <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[#111111] font-medium">{hud.mapName}</span>
+                      {hud.state !== 'PLAYING' && hud.state !== 'PAUSED' && (
+                        <button
+                          type="button"
+                          onClick={handleRerollMap}
+                          title="Generate a new procedural map"
+                          aria-label="Generate a new procedural map"
+                          className="inline-flex items-center justify-center p-0.5 text-[#737373] hover:text-[#111111] transition-colors cursor-pointer"
+                        >
+                          <Shuffle size={12} />
+                        </button>
+                      )}
+                    </span>
+                  </>
+                )}
+              </>
             )}
-            <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
-            <span>{hud.speedMultiplier.toFixed(2)}×</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -916,7 +1130,7 @@ export default function App() {
                       : 'Pure survival at 40-second speed. Gray spheres bounce off each other and accelerate continuously.'}
                 </p>
 
-                <div className="mt-6 flex items-center justify-center gap-3">
+                <div className="mt-6 flex items-center justify-center gap-2.5 flex-wrap">
                   <button
                     type="button"
                     onClick={handleStart}
@@ -925,22 +1139,73 @@ export default function App() {
                     <Play size={15} fill="currentColor" />
                     <span>Play</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDaily(true)}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-[#111111] border border-[#111111] text-sm font-medium rounded-md hover:bg-[#F7F7F5] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Calendar size={14} />
+                    <span>Daily</span>
+                  </button>
                 </div>
 
-                {hud.adaptiveEnabled ? (
-                  <p className="mt-4 font-mono text-xs text-[#525252] tabular-nums">
-                    {hud.mode === 'iq_max' ? 'Max' : 'Classic'} Level {currentAdaptiveProfile.rating}
-                    {currentAdaptiveProfile.sessionsCount > 0
-                      ? ` · Peak ${currentAdaptiveProfile.peakRating} · Avg ${currentAdaptiveProfile.emaSurvival.toFixed(1)}s`
-                      : ' · Calibrates automatically as you play'}
-                  </p>
-                ) : (
-                  bestForMode > 0 && (
-                    <p className="mt-4 font-mono text-xs text-[#525252] tabular-nums">
-                      Personal best {formatTime(bestForMode)}
-                    </p>
-                  )
-                )}
+                {/* Compact Daily Challenge teaser strip */}
+                <button
+                  type="button"
+                  onClick={() => setShowDaily(true)}
+                  className="mt-4 w-full flex items-center gap-3 px-3 py-2.5 bg-white/95 border border-[#D4D4D0] hover:border-[#111111] rounded-md text-left transition-colors cursor-pointer"
+                >
+                  <MapMiniPreview map={dailyChallenge.map} className="w-[54px] h-[42px]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10.5px] text-[#737373]">
+                        Daily · {dailyChallenge.displayDate}
+                      </span>
+                      <span
+                        className={`font-mono text-[10.5px] font-medium ${
+                          todayDailyRecord?.completed
+                            ? getMedalColorClass(todayDailyRecord.medal)
+                            : 'text-[#737373]'
+                        }`}
+                      >
+                        {todayDailyRecord?.completed
+                          ? `${getMedalLabel(todayDailyRecord.medal)} · ${todayDailyRecord.bestScore.toFixed(1)}s`
+                          : activeDailyStreak > 0
+                            ? `${activeDailyStreak}d streak`
+                            : `Goal ${dailyChallenge.targets.bronze}s`}
+                      </span>
+                    </div>
+                    <div className="text-[13px] font-semibold text-[#111111] leading-tight truncate">
+                      {dailyChallenge.title}
+                    </div>
+                    <div className="font-mono text-[10.5px] text-[#666666] truncate mt-0.5">
+                      {dailyChallenge.modifiers.join(' · ')}
+                    </div>
+                  </div>
+                </button>
+
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-xs text-[#525252] tabular-nums">
+                  {hud.adaptiveEnabled ? (
+                    <span>
+                      {hud.mode === 'iq_max' ? 'Max' : 'Classic'} Level {currentAdaptiveProfile.rating}
+                      {currentAdaptiveProfile.sessionsCount > 0
+                        ? ` · Peak ${currentAdaptiveProfile.peakRating}`
+                        : ''}
+                    </span>
+                  ) : (
+                    bestForMode > 0 && <span>Personal best {formatTime(bestForMode)}</span>
+                  )}
+                  {hud.mapsEnabled && hud.mapName && (
+                    <button
+                      type="button"
+                      onClick={handleRerollMap}
+                      className="inline-flex items-center gap-1 text-[#525252] hover:text-[#111111] underline underline-offset-2 cursor-pointer"
+                    >
+                      <Shuffle size={11} />
+                      <span>{hud.mapName}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -982,9 +1247,15 @@ export default function App() {
             <div className="absolute inset-0 flex items-center justify-center bg-white/74 backdrop-blur-[1.5px] p-4 sm:p-6">
               <div className="w-full max-w-[368px] bg-white border border-[#111111] p-5 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
                 <p className="font-mono text-xs text-[#DC2626] font-medium">
-                  {hud.isNewBest
-                    ? 'New personal best'
-                    : hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`}
+                  {hud.dailyActive
+                    ? lastDailyOutcome?.newlyCompleted
+                      ? `Daily complete · ${getMedalLabel(lastDailyOutcome.medal)} medal`
+                      : lastDailyOutcome?.isNewBest
+                        ? 'New daily best'
+                        : hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`
+                    : hud.isNewBest
+                      ? 'New personal best'
+                      : hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`}
                 </p>
 
                 <div className="mt-1.5 font-mono text-[42px] font-semibold tracking-tight leading-none text-[#111111] tabular-nums">
@@ -1030,9 +1301,11 @@ export default function App() {
                         </div>
                       )}
                       <div className={drillStats.answered > 0 ? 'border-r border-[#E5E5E5]' : ''}>
-                        <div className="text-[11px] text-[#737373]">Best</div>
+                        <div className="text-[11px] text-[#737373]">
+                          {hud.dailyActive ? 'Daily Best' : 'Best'}
+                        </div>
                         <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
-                          {bestForMode.toFixed(1)}s
+                          {(hud.dailyActive ? (todayDailyRecord?.bestScore ?? hud.score) : bestForMode).toFixed(1)}s
                         </div>
                       </div>
                       {drillStats.answered > 0 && (
@@ -1055,7 +1328,24 @@ export default function App() {
                   );
                 })()}
 
-                {hud.adaptiveEnabled ? (
+                {hud.dailyActive ? (
+                  <div className="mt-3 text-xs font-mono tabular-nums text-[#404040]">
+                    <div className="flex items-center justify-center gap-3">
+                      <span className={hud.score >= hud.dailyTargetBronze ? 'text-[#9A3412] font-semibold' : 'text-[#A3A3A3]'}>
+                        B {hud.dailyTargetBronze}s
+                      </span>
+                      <span className={hud.score >= hud.dailyTargetSilver ? 'text-[#404040] font-semibold' : 'text-[#A3A3A3]'}>
+                        S {hud.dailyTargetSilver}s
+                      </span>
+                      <span className={hud.score >= hud.dailyTargetGold ? 'text-[#B45309] font-semibold' : 'text-[#A3A3A3]'}>
+                        G {hud.dailyTargetGold}s
+                      </span>
+                    </div>
+                    <span className="block text-[11px] text-[#737373] mt-1">
+                      {hud.dailyTitle} · {activeDailyStreak > 0 ? `${activeDailyStreak}d streak` : 'Reach Bronze to start streak'}
+                    </span>
+                  </div>
+                ) : hud.adaptiveEnabled ? (
                   <p className="mt-3 text-xs font-mono tabular-nums text-[#404040]">
                     Level {currentAdaptiveProfile.rating - currentAdaptiveProfile.lastDelta} →{' '}
                     <strong className="text-[#111111] font-semibold">
@@ -1080,6 +1370,7 @@ export default function App() {
                 ) : (
                   <p className="mt-3 text-xs text-[#525252] font-mono">
                     Tier {hud.tierLabel} · {hud.tierName}
+                    {hud.mapName ? ` · ${hud.mapName}` : ''}
                     {hud.isNewBest
                       ? ` · ${hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`}`
                       : ''}
@@ -1178,14 +1469,14 @@ export default function App() {
                     className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                   >
                     <RotateCcw size={14} />
-                    <span>Play Again</span>
+                    <span>{hud.dailyActive ? 'Retry Daily' : 'Play Again'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleReturnTitle}
                     className="px-4 py-2 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    Menu
+                    {hud.dailyActive ? 'Exit Daily' : 'Menu'}
                   </button>
                 </div>
 
@@ -1422,6 +1713,30 @@ export default function App() {
 
               <div className="py-2">
                 <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Maps</span>
+                  <span className="font-mono text-[10.5px] text-[#737373]">
+                    {hud.mapsEnabled ? 'On' : 'Off'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  Turns the square arena into procedural dungeon layouts (angled keeps, cross vaults, pillars, gatehouses, baffles). Solid balls bounce off walls while phasing threats slice straight through. Toggle off anytime for the classic open square.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Daily challenge</span>
+                  <span className="font-mono text-[10.5px] text-[#737373]">
+                    {dailyChallenge.displayDate}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  One deterministic seeded run per day with fixed modifiers and map. Reach Bronze, Silver, or Gold survival targets to keep your daily streak alive.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
                   <span className="font-semibold text-[#111111]">Cognitive drill</span>
                   <span className="font-mono text-[10.5px] text-[#737373] capitalize">
                     {drillMode}
@@ -1450,6 +1765,147 @@ export default function App() {
               >
                 Got it
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Daily Challenge modal */}
+      {showDaily && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1.5px] p-3 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="daily-challenge-title"
+          onClick={() => setShowDaily(false)}
+        >
+          <div
+            className="w-full max-w-[460px] bg-white border border-[#111111] p-5 shadow-[0_12px_36px_rgba(0,0,0,0.12)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E5E5E5]">
+              <div>
+                <div className="flex items-center gap-2 font-mono text-[11px] text-[#737373]">
+                  <span>Daily Challenge</span>
+                  <span>·</span>
+                  <span>{dailyChallenge.displayDate}</span>
+                  {activeDailyStreak > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-[#15803D] font-semibold">{activeDailyStreak}d streak</span>
+                    </>
+                  )}
+                </div>
+                <h2
+                  id="daily-challenge-title"
+                  className="mt-0.5 font-display text-[22px] font-bold tracking-tight text-[#111111] leading-tight"
+                >
+                  {dailyChallenge.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDaily(false)}
+                aria-label="Close daily challenge"
+                className="inline-flex items-center justify-center w-7 h-7 text-[#525252] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="mt-4 flex items-start gap-4">
+              <MapMiniPreview map={dailyChallenge.map} className="w-[128px] h-[101px]" />
+              <div className="min-w-0 flex-1">
+                <div className="font-mono text-[11px] font-semibold text-[#111111]">
+                  {dailyChallenge.modifiers.join(' · ')}
+                </div>
+                <p className="mt-1.5 text-[12px] text-[#525252] leading-snug">
+                  {dailyChallenge.ruleSummary}
+                </p>
+                {dailyChallenge.map && (
+                  <p className="mt-2 font-mono text-[10.5px] text-[#737373]">
+                    Layout: {dailyChallenge.map.name} ({dailyChallenge.map.subtitle.toLowerCase()})
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-3 border-t border-b border-[#E5E5E5] py-3 text-center font-mono tabular-nums">
+              {(['bronze', 'silver', 'gold'] as const).map((tier, idx) => {
+                const target = dailyChallenge.targets[tier];
+                const achieved = (todayDailyRecord?.bestScore ?? 0) >= target;
+                return (
+                  <div
+                    key={tier}
+                    className={idx < 2 ? 'border-r border-[#E5E5E5]' : ''}
+                  >
+                    <div
+                      className={`inline-flex items-center gap-1 text-[10.5px] uppercase tracking-wider ${
+                        achieved ? getMedalColorClass(tier) : 'text-[#737373]'
+                      }`}
+                    >
+                      <Trophy size={11} />
+                      <span>{tier}</span>
+                    </div>
+                    <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                      {target}s
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <div className="font-mono text-[11px] text-[#525252] tabular-nums">
+                {todayDailyRecord
+                  ? `Best ${todayDailyRecord.bestScore.toFixed(1)}s · ${todayDailyRecord.attempts} ${todayDailyRecord.attempts === 1 ? 'try' : 'tries'}`
+                  : 'Not attempted yet'}
+                {savedStats.dailyStats.bestStreak > 0
+                  ? ` · Max streak ${savedStats.dailyStats.bestStreak}d`
+                  : ''}
+              </div>
+              <div className="flex items-center gap-1" aria-label="Last 7 days completion">
+                {last7Days.map((day) => (
+                  <span
+                    key={day.dateKey}
+                    title={`${day.label}: ${day.completed ? getMedalLabel(day.medal) : 'Incomplete'}`}
+                    className={`w-3.5 h-3.5 rounded-[2px] border ${
+                      day.medal === 'gold'
+                        ? 'bg-[#D97706] border-[#B45309]'
+                        : day.medal === 'silver'
+                          ? 'bg-[#737373] border-[#404040]'
+                          : day.medal === 'bronze'
+                            ? 'bg-[#C2410C] border-[#9A3412]'
+                            : day.dateKey === dailyChallenge.dateKey
+                              ? 'bg-white border-[#111111]'
+                              : 'bg-[#F2F2F0] border-[#D4D4D0]'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-between gap-2">
+              <span className="font-mono text-[10.5px] text-[#737373]">
+                Seed #{dailyChallenge.seed.toString(16).slice(0, 6).toUpperCase()}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDaily(false)}
+                  className="px-3.5 py-2 bg-white text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartDaily}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#111111] text-white text-xs font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <Play size={13} fill="currentColor" />
+                  <span>{todayDailyRecord ? 'Play Again' : 'Play Daily'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

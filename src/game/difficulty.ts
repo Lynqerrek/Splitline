@@ -92,10 +92,14 @@ export function getSpawnInterval(elapsed: number, mode: GameMode): number {
  * Matches the ~40-second point of the escalation curve:
  * 5 archetypes live at 0s, Snipers join at 10s.
  */
-export function pickArchetype(elapsed: number, mode: GameMode): BallArchetype {
+export function pickArchetype(
+  elapsed: number,
+  mode: GameMode,
+  rng: () => number = Math.random,
+): BallArchetype {
   if (mode === 'classic') return 'standard';
 
-  const r = Math.random();
+  const r = rng();
   if (elapsed < 8) {
     if (r < 0.22) return 'standard';
     if (r < 0.35) return 'seeker';
