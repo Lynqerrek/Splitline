@@ -299,6 +299,7 @@ export class DeathRenderer {
 
   // Cached static layer canvas per death finale (rebuilt ONLY once in build())
   private staticBackdrop: HTMLCanvasElement | null = null;
+  private pixelCanvas: HTMLCanvasElement | null = null;
   private cachedStyleKey = '';
   // Cached reusable gradients tied to active palette / impact position
   private vignetteActiveGrad: CanvasGradient | null = null;
@@ -312,6 +313,7 @@ export class DeathRenderer {
     this.ambientStars = this.createAmbientStars();
     if (typeof document !== 'undefined') {
       this.staticBackdrop = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
+      this.pixelCanvas = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
     }
   }
 
@@ -3002,6 +3004,46 @@ export class DeathRenderer {
     ctx.restore();
   }
 
+  /**
+   * Downscales the rendered frame onto a low-res offscreen buffer and blits it back
+   * with nearest-neighbor sampling for a crisp arcade mosaic pixelisation pass.
+   */
+  private applyPixelationPass(
+    ctx: CanvasRenderingContext2D,
+    pixelSize: number,
+    gridAlpha = 0,
+  ) {
+    const buf = this.pixelCanvas;
+    if (!buf || pixelSize < 2) return;
+    const src = ctx.canvas;
+    const pg = buf.getContext('2d', { alpha: false });
+    if (!pg || src.width <= 0 || src.height <= 0) return;
+
+    const sw = Math.max(8, Math.round(ARENA_WIDTH / pixelSize));
+    const sh = Math.max(8, Math.round(ARENA_HEIGHT / pixelSize));
+
+    pg.imageSmoothingEnabled = false;
+    pg.drawImage(src, 0, 0, src.width, src.height, 0, 0, sw, sh);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(buf, 0, 0, sw, sh, 0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    if (gridAlpha > 0.01 && pixelSize >= 4) {
+      const stepX = ARENA_WIDTH / sw;
+      const stepY = ARENA_HEIGHT / sh;
+      ctx.globalAlpha = gridAlpha;
+      ctx.fillStyle = '#04050E';
+      for (let x = stepX; x < ARENA_WIDTH; x += stepX) {
+        ctx.fillRect(Math.round(x), 0, 1, ARENA_HEIGHT);
+      }
+      for (let y = stepY; y < ARENA_HEIGHT; y += stepY) {
+        ctx.fillRect(0, Math.round(y), ARENA_WIDTH, 1);
+      }
+    }
+    ctx.restore();
+  }
+
   private renderHalftoneBurst(
     ctx: CanvasRenderingContext2D,
     ix: number,
@@ -3271,6 +3313,7 @@ export class DeathRenderer {
           pal.primary,
         );
       }
+      this.applyPixelationPass(ctx, 14, 0.07);
       return;
     }
 
@@ -3346,6 +3389,7 @@ export class DeathRenderer {
       ctx.beginPath();
       ctx.arc(ix, iy, 36 + beatNorm * 124, 0, TWO_PI);
       ctx.stroke();
+      this.applyPixelationPass(ctx, step % 2 === 0 ? 11 : 14, 0.09);
       return;
     }
 
@@ -3368,6 +3412,7 @@ export class DeathRenderer {
         ctx.lineWidth = 2.2;
         ctx.stroke();
       }
+      this.applyPixelationPass(ctx, 9, 0.08);
       return;
     }
 
@@ -3392,6 +3437,7 @@ export class DeathRenderer {
       ctx.beginPath();
       ctx.arc(px, py, PLAYER_RADIUS, 0, TWO_PI);
       ctx.fill();
+      this.applyPixelationPass(ctx, 7, 0.06);
       return;
     }
 
@@ -3614,6 +3660,15 @@ export class DeathRenderer {
         ctx.fillStyle = sheen;
         ctx.fillRect(-110, -ARENA_HEIGHT, 220, ARENA_HEIGHT * 2);
         ctx.restore();
+      }
+
+      // Smooth stepped de-pixelation resolve from chunky mosaic back to crisp native HD
+      if (age < 0.48) {
+        const resP = age / 0.48;
+        const pxSize =
+          resP < 0.2 ? 10 : resP < 0.42 ? 6 : resP < 0.64 ? 4 : resP < 0.84 ? 3 : 2;
+        const gAlpha = resP < 0.64 ? (1 - resP) * 0.085 : 0;
+        this.applyPixelationPass(ctx, pxSize, gAlpha);
       }
     }
 
