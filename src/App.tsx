@@ -1,0 +1,1311 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import { ArchetypeGlyph } from './components/ArchetypeGlyph';
+import { DEFAULT_ADAPTIVE_PROFILE, updateAdaptiveProfile } from './game/adaptive';
+import { soundEngine } from './game/audio';
+import {
+  createNextPrompt,
+  DrillMode,
+  DrillPrompt,
+  DrillStats,
+  INITIAL_DRILL_STATS,
+} from './game/cognitive';
+import { ARCHETYPE_META } from './game/difficulty';
+import { ARENA_HEIGHT, ARENA_WIDTH, MouseDashEngine } from './game/engine';
+import { RunRecorder, SavedRecording } from './game/recorder';
+import { loadSavedStats, recordRun, saveStats } from './game/storage';
+import { BallArchetype, GameMode, HudSnapshot, SavedStats } from './game/types';
+
+const ARCHETYPE_ORDER: Exclude<BallArchetype, 'shard'>[] = [
+  'standard',
+  'bouncer',
+  'splitter',
+  'mine',
+  'seeker',
+  'weaver',
+  'sniper',
+  'charger',
+  'orbiter',
+];
+
+const DRILL_OPTIONS: { value: DrillMode; label: string; skill: string }[] = [
+  { value: 'off', label: 'Off', skill: 'Pure dodge' },
+  { value: 'math', label: 'Math', skill: 'Working memory & speed' },
+  { value: 'stroop', label: 'Stroop', skill: 'Attention & inhibition' },
+  { value: 'recall', label: 'Recall', skill: '1-back memory' },
+];
+
+const INITIAL_HUD: HudSnapshot = {
+  state: 'TITLE_MENU',
+  mode: 'iq_max',
+  adaptiveEnabled: true,
+  score: 0,
+  bestScore: 0,
+  isNewBest: false,
+  tierIndex: 0,
+  tierLabel: '01',
+  tierName: 'Fracture',
+  nextTierProgress: 0,
+  grazes: 0,
+  grazeStreak: 0,
+  dashReady: true,
+  dashCharge: 1,
+  iqScore: 0,
+  activeThreats: 0,
+  speedMultiplier: 1.7,
+  waveBanner: null,
+  killedBy: null,
+  failReason: null,
+  muted: false,
+  unlockedArchetypes: ['standard', 'seeker', 'weaver', 'bouncer', 'splitter'],
+  adaptiveLevel: DEFAULT_ADAPTIVE_PROFILE.rating,
+  adaptiveBaseLevel: DEFAULT_ADAPTIVE_PROFILE.rating,
+  adaptiveDelta: 0,
+  adaptiveReason: DEFAULT_ADAPTIVE_PROFILE.lastReason,
+  zonesEnabled: true,
+  zonesHit: 0,
+  zonesMissed: 0,
+  zoneStreak: 0,
+  keysEnabled: true,
+  keysHit: 0,
+  keysMissed: 0,
+  keysStreak: 0,
+};
+
+function formatTime(sec: number): string {
+  return `${sec.toFixed(1)}s`;
+}
+
+function getArchetypeDisplayName(archetype: BallArchetype | null): string {
+  if (!archetype) return '—';
+  if (archetype === 'shard') return 'Shard';
+  return ARCHETYPE_META[archetype].name;
+}
+
+export default function App() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<MouseDashEngine | null>(null);
+  const recorderRef = useRef<RunRecorder | null>(null);
+  const lastRunLabelRef = useRef<string>('max');
+  const promptIdRef = useRef(1);
+  const prevSymbolRef = useRef<string | null>(null);
+
+  const [savedStats, setSavedStats] = useState<SavedStats>(() => loadSavedStats());
+  const statsRef = useRef<SavedStats>(savedStats);
+  statsRef.current = savedStats;
+
+  const [hud, setHud] = useState<HudSnapshot>(() => {
+    const initialProfile = savedStats.adaptiveProfiles[savedStats.preferredMode];
+    return {
+      ...INITIAL_HUD,
+      mode: savedStats.preferredMode,
+      adaptiveEnabled: savedStats.adaptiveEnabled,
+      zonesEnabled: savedStats.zonesEnabled,
+      keysEnabled: savedStats.keysEnabled,
+      bestScore: savedStats.bestScores[savedStats.preferredMode],
+      muted: savedStats.muted,
+      adaptiveLevel: initialProfile.rating,
+      adaptiveBaseLevel: initialProfile.rating,
+      adaptiveDelta: initialProfile.lastDelta,
+      adaptiveReason: initialProfile.lastReason,
+    };
+  });
+
+  const hudStateRef = useRef<HudSnapshot['state']>(hud.state);
+  hudStateRef.current = hud.state;
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [drillMode, setDrillMode] = useState<DrillMode>('off');
+  const [drillPrompt, setDrillPrompt] = useState<DrillPrompt | null>(null);
+  const [drillStats, setDrillStats] = useState<DrillStats>(INITIAL_DRILL_STATS);
+  const [lastRecording, setLastRecording] = useState<SavedRecording | null>(null);
+  const [isSavingVideo, setIsSavingVideo] = useState(false);
+  const [videoExt, setVideoExt] = useState<'mp4' | 'webm'>('mp4');
+  const [canRecordVideo, setCanRecordVideo] = useState(false);
+
+  const drillModeRef = useRef<DrillMode>(drillMode);
+  drillModeRef.current = drillMode;
+  const drillPromptRef = useRef<DrillPrompt | null>(drillPrompt);
+  drillPromptRef.current = drillPrompt;
+  const drillStatsRef = useRef<DrillStats>(drillStats);
+  drillStatsRef.current = drillStats;
+
+  useEffect(() => {
+    soundEngine.setMuted(savedStats.muted);
+  }, [savedStats.muted]);
+
+  // Sync native fullscreen changes (e.g. pressing Esc)
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        setIsFullscreen(true);
+      } else {
+        setIsFullscreen(false);
+      }
+      engineRef.current?.configureCanvasSize();
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const resetDrillSession = useCallback((mode: DrillMode) => {
+    prevSymbolRef.current = null;
+    setDrillStats(INITIAL_DRILL_STATS);
+    if (mode === 'off') {
+      setDrillPrompt(null);
+      return;
+    }
+    const { prompt, nextSymbol } = createNextPrompt(mode, promptIdRef.current++, 0, null);
+    prevSymbolRef.current = nextSymbol;
+    setDrillPrompt(prompt);
+  }, []);
+
+  const handleDrillModeChange = useCallback(
+    (mode: DrillMode) => {
+      setDrillMode(mode);
+      if (hud.state === 'PLAYING') {
+        resetDrillSession(mode);
+      } else {
+        prevSymbolRef.current = null;
+        setDrillStats(INITIAL_DRILL_STATS);
+        setDrillPrompt(null);
+      }
+    },
+    [hud.state, resetDrillSession],
+  );
+
+  const handleDrillAnswer = useCallback(
+    (choice: 'left' | 'right') => {
+      const currentPrompt = drillPromptRef.current;
+      const mode = drillModeRef.current;
+      if (!currentPrompt || mode === 'off') return;
+
+      const reactionMs = Math.round(performance.now() - currentPrompt.shownAt);
+      const isBaseline = Boolean(currentPrompt.isBaseline);
+      const isCorrect = choice === currentPrompt.expected;
+
+      let nextStreak = drillStatsRef.current.streak;
+      if (!isBaseline) {
+        nextStreak = isCorrect ? nextStreak + 1 : 0;
+        engineRef.current?.notifyDrillFeedback(isCorrect);
+        setDrillStats((prev) => ({
+          answered: prev.answered + 1,
+          correct: prev.correct + (isCorrect ? 1 : 0),
+          streak: isCorrect ? prev.streak + 1 : 0,
+          totalReactionMs: prev.totalReactionMs + reactionMs,
+          lastResult: isCorrect ? 'correct' : 'wrong',
+        }));
+      }
+
+      const { prompt, nextSymbol } = createNextPrompt(
+        mode,
+        promptIdRef.current++,
+        nextStreak,
+        prevSymbolRef.current,
+      );
+      prevSymbolRef.current = nextSymbol;
+      setDrillPrompt(prompt);
+    },
+    [],
+  );
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = rootRef.current;
+    if (!el) return;
+
+    if (!isFullscreen) {
+      try {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+          setIsFullscreen(true);
+        } else {
+          setIsFullscreen(true);
+        }
+      } catch {
+        // Fallback cleanly to full-viewport CSS mode inside restricted iframes
+        setIsFullscreen(true);
+      }
+    } else {
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // Ignore exit error
+      }
+      setIsFullscreen(false);
+    }
+    window.setTimeout(() => engineRef.current?.configureCanvasSize(), 40);
+  }, [isFullscreen]);
+
+  // Mount canvas engine once
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new MouseDashEngine(
+      canvas,
+      {
+        onHudUpdate: (snapshot) => {
+          setHud(snapshot);
+        },
+        onFrameRendered: (dt) => {
+          recorderRef.current?.captureFrame(dt);
+        },
+        onGameOver: (summary) => {
+          const currentStats = statsRef.current;
+          const nextAdaptive = summary.adaptive
+            ? updateAdaptiveProfile(currentStats.adaptiveProfiles[summary.mode], {
+                survival: summary.score,
+                grazes: summary.grazes,
+                drillAnswered: drillStatsRef.current.answered,
+                drillCorrect: drillStatsRef.current.correct,
+              })
+            : undefined;
+
+          const { stats } = recordRun(
+            currentStats,
+            {
+              mode: summary.mode,
+              adaptive: summary.adaptive,
+              score: summary.score,
+              iqScore: summary.iqScore,
+              grazes: summary.grazes,
+              zonesHit: summary.zonesHit,
+              keysHit: summary.keysHit,
+              tierName: summary.tierName,
+              levelAfter: nextAdaptive?.rating,
+            },
+            nextAdaptive,
+          );
+          setSavedStats(stats);
+          engine.setBestScores(stats.bestScores);
+          if (nextAdaptive) {
+            engine.setAdaptiveProfile(nextAdaptive);
+          }
+          lastRunLabelRef.current =
+            (summary.mode === 'iq_max' ? 'max' : 'classic') +
+            (summary.adaptive ? '-adaptive' : '');
+          recorderRef.current?.stopWithTail(summary.score, 600);
+        },
+      },
+      statsRef.current.preferredMode,
+      statsRef.current.adaptiveEnabled,
+      statsRef.current.zonesEnabled,
+      statsRef.current.keysEnabled,
+      statsRef.current.bestScores,
+      statsRef.current.adaptiveProfiles[statsRef.current.preferredMode],
+    );
+
+    const recorder = new RunRecorder(canvas, (rec, saving) => {
+      setLastRecording(rec);
+      setIsSavingVideo(saving);
+    });
+    recorderRef.current = recorder;
+    setCanRecordVideo(recorder.isSupported());
+    setVideoExt(recorder.getExtension());
+
+    engineRef.current = engine;
+    engine.startLoop();
+
+    const handleResize = () => engine.configureCanvasSize();
+    const handleScroll = () => engine.invalidateBounds();
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => engine.invalidateBounds())
+        : null;
+    resizeObserver?.observe(canvas);
+
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('scroll', handleScroll);
+      recorder.dispose();
+      recorderRef.current = null;
+      engine.stopLoop();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleStart = useCallback(() => {
+    resetDrillSession(drillModeRef.current);
+    engineRef.current?.startGame();
+    recorderRef.current?.start();
+  }, [resetDrillSession]);
+
+  const handleTogglePause = useCallback(() => {
+    const prevState = hudStateRef.current;
+    engineRef.current?.togglePause();
+    if (prevState === 'PLAYING') {
+      recorderRef.current?.pause();
+    } else if (prevState === 'PAUSED') {
+      recorderRef.current?.resume();
+    }
+  }, []);
+
+  const handleReturnTitle = useCallback(() => {
+    setDrillPrompt(null);
+    recorderRef.current?.abort();
+    engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleSaveLastRun = useCallback(() => {
+    recorderRef.current?.downloadLastRun(lastRunLabelRef.current);
+  }, []);
+
+  const handleModeChange = useCallback((mode: GameMode) => {
+    setSavedStats((prev) => {
+      const next: SavedStats = { ...prev, preferredMode: mode };
+      saveStats(next);
+      engineRef.current?.setAdaptiveProfile(next.adaptiveProfiles[mode]);
+      return next;
+    });
+    engineRef.current?.setMode(mode);
+  }, []);
+
+  const handleToggleAdaptive = useCallback(() => {
+    setSavedStats((prev) => {
+      const nextEnabled = !prev.adaptiveEnabled;
+      const next: SavedStats = { ...prev, adaptiveEnabled: nextEnabled };
+      saveStats(next);
+      engineRef.current?.setAdaptiveEnabled(nextEnabled);
+      return next;
+    });
+  }, []);
+
+  const handleToggleZones = useCallback(() => {
+    setSavedStats((prev) => {
+      const nextEnabled = !prev.zonesEnabled;
+      const next: SavedStats = { ...prev, zonesEnabled: nextEnabled };
+      saveStats(next);
+      engineRef.current?.setZonesEnabled(nextEnabled);
+      return next;
+    });
+  }, []);
+
+  const handleToggleKeys = useCallback(() => {
+    setSavedStats((prev) => {
+      const nextEnabled = !prev.keysEnabled;
+      const next: SavedStats = { ...prev, keysEnabled: nextEnabled };
+      saveStats(next);
+      engineRef.current?.setKeysEnabled(nextEnabled);
+      return next;
+    });
+  }, []);
+
+  const handleResetAdaptive = useCallback(() => {
+    const fresh = { ...DEFAULT_ADAPTIVE_PROFILE, recentSurvivals: [] };
+    setSavedStats((prev) => {
+      const next: SavedStats = {
+        ...prev,
+        adaptiveProfiles: {
+          ...prev.adaptiveProfiles,
+          [hud.mode]: fresh,
+        },
+      };
+      saveStats(next);
+      return next;
+    });
+    engineRef.current?.setAdaptiveProfile(fresh);
+  }, [hud.mode]);
+
+  const handleToggleMute = useCallback(() => {
+    setSavedStats((prev) => {
+      const nextMuted = !prev.muted;
+      soundEngine.setMuted(nextMuted);
+      const next: SavedStats = { ...prev, muted: nextMuted };
+      saveStats(next);
+      setHud((h) => ({ ...h, muted: nextMuted }));
+      return next;
+    });
+  }, []);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (
+        e.code === 'Space' ||
+        key === 'arrowup' ||
+        key === 'arrowdown' ||
+        key === 'arrowleft' ||
+        key === 'arrowright'
+      ) {
+        e.preventDefault();
+      }
+
+      if (key === 'escape' && showGuide) {
+        setShowGuide(false);
+        return;
+      }
+
+      if (key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        toggleFullscreen();
+        return;
+      }
+
+      if (hud.state === 'PLAYING') {
+        if (!e.repeat && (key === 'w' || key === 'a' || key === 's' || key === 'd')) {
+          if (engineRef.current?.handleKeyPromptInput(key)) {
+            return;
+          }
+        }
+        if (drillModeRef.current !== 'off' && (key === 'a' || key === 'arrowleft')) {
+          handleDrillAnswer('left');
+          return;
+        }
+        if (drillModeRef.current !== 'off' && (key === 'd' || key === 'arrowright')) {
+          handleDrillAnswer('right');
+          return;
+        }
+        if (key === 'escape') {
+          if (isFullscreen && !document.fullscreenElement) {
+            setIsFullscreen(false);
+          } else {
+            handleTogglePause();
+          }
+        } else if (key === 'p') {
+          handleTogglePause();
+        } else if (key === 'm') {
+          handleToggleMute();
+        }
+        return;
+      }
+
+      if (hud.state === 'PAUSED') {
+        if (key === 'escape' || key === 'p' || e.code === 'Space') {
+          handleTogglePause();
+        } else if (key === 'r') {
+          handleStart();
+        }
+        return;
+      }
+
+      if (hud.state === 'GAME_OVER') {
+        if (e.code === 'Space' || key === 'enter' || key === 'r') {
+          handleStart();
+        } else if (key === 'escape') {
+          if (isFullscreen && !document.fullscreenElement) {
+            setIsFullscreen(false);
+          } else {
+            handleReturnTitle();
+          }
+        }
+        return;
+      }
+
+      if (hud.state === 'TITLE_MENU') {
+        if (e.code === 'Space' || key === 'enter') {
+          handleStart();
+        } else if (key === 'escape' && isFullscreen && !document.fullscreenElement) {
+          setIsFullscreen(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hud.state, isFullscreen, showGuide, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute]);
+
+  // Track pointer globally during active play
+  useEffect(() => {
+    if (hud.state !== 'PLAYING') return;
+    const onWindowPointerMove = (e: PointerEvent) => {
+      engineRef.current?.updatePointer(e.clientX, e.clientY);
+    };
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onWindowPointerMove);
+  }, [hud.state]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    soundEngine.unlock();
+    engineRef.current?.updatePointer(e.clientX, e.clientY);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (hud.state === 'PLAYING') return; // Handled once by global listener during active play
+    engineRef.current?.updatePointer(e.clientX, e.clientY);
+  };
+
+  const handleCanvasPointerLeave = () => {
+    engineRef.current?.setPointerInside(false);
+  };
+
+  const bestForMode = savedStats.bestScores[hud.mode];
+  const currentAdaptiveProfile = savedStats.adaptiveProfiles[hud.mode];
+  const recentForMode = useMemo(
+    () => savedStats.recentRuns.filter((r) => r.mode === hud.mode).slice(0, 4),
+    [savedStats.recentRuns, hud.mode],
+  );
+  const drillAccuracy =
+    drillStats.answered > 0 ? Math.round((drillStats.correct / drillStats.answered) * 100) : null;
+  const drillAvgMs =
+    drillStats.answered > 0 ? Math.round(drillStats.totalReactionMs / drillStats.answered) : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 bg-[#F2F2F0] text-[#111111] flex flex-col items-center justify-center p-3 sm:p-5 overflow-hidden'
+          : 'min-h-screen bg-[#F2F2F0] text-[#111111] flex flex-col'
+      }
+    >
+      <div
+        className={
+          isFullscreen
+            ? 'w-full h-full max-w-[1200px] flex flex-col items-center justify-center'
+            : 'w-full max-w-[824px] mx-auto px-4 sm:px-6 pt-5 pb-8 flex-1 flex flex-col'
+        }
+      >
+        {/* Header */}
+        <header
+          className={`flex flex-wrap items-center justify-between gap-3 w-full ${
+            isFullscreen ? 'mb-2 max-w-[1000px]' : 'mb-3'
+          }`}
+        >
+          <div className="flex items-baseline gap-3">
+            <h1
+              className="font-display text-[26px] sm:text-[32px] font-bold tracking-tight leading-none text-[#111111] cursor-pointer whitespace-nowrap shrink-0"
+              onClick={handleReturnTitle}
+            >
+              Splitline
+            </h1>
+            <span className="font-mono text-xs text-[#6B7280] whitespace-nowrap shrink-0">
+              {hud.mode === 'iq_max' ? 'Max' : 'Classic'}
+              {hud.adaptiveEnabled ? ' · Adaptive' : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {hud.state === 'PLAYING' || hud.state === 'PAUSED' ? (
+              <button
+                type="button"
+                onClick={handleTogglePause}
+                aria-label={hud.state === 'PAUSED' ? 'Resume game' : 'Pause game'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {hud.state === 'PAUSED' ? <Play size={13} /> : <Pause size={13} />}
+                <span>{hud.state === 'PAUSED' ? 'Resume' : 'Pause'}</span>
+              </button>
+            ) : (
+              <>
+                <div
+                  className="inline-flex items-center p-0.5 bg-[#E4E4E0] rounded-md"
+                  role="tablist"
+                  aria-label="Game mode"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={hud.mode === 'iq_max'}
+                    onClick={() => handleModeChange('iq_max')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      hud.mode === 'iq_max'
+                        ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
+                        : 'text-[#525252] hover:text-[#111111]'
+                    }`}
+                  >
+                    Max
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={hud.mode === 'classic'}
+                    onClick={() => handleModeChange('classic')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      hud.mode === 'classic'
+                        ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
+                        : 'text-[#525252] hover:text-[#111111]'
+                    }`}
+                  >
+                    Classic
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hud.adaptiveEnabled}
+                  onClick={handleToggleAdaptive}
+                  title="Auto-adjust difficulty to your skill for this mode"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    hud.adaptiveEnabled
+                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
+                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                  }`}
+                >
+                  Adaptive {hud.adaptiveEnabled ? 'On' : 'Off'}
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hud.zonesEnabled}
+                  onClick={handleToggleZones}
+                  title="Alternate moving light-blue catch balls and dashed target zones"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    hud.zonesEnabled
+                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
+                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                  }`}
+                >
+                  Marks {hud.zonesEnabled ? 'On' : 'Off'}
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hud.keysEnabled}
+                  onClick={handleToggleKeys}
+                  title="Press W, A, S, or D when shown on your cursor dot"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    hud.keysEnabled
+                      ? 'bg-[#111111] text-white border-[#111111] hover:bg-[#2A2A2A]'
+                      : 'bg-white text-[#525252] border-[#D4D4D0] hover:border-[#111111] hover:text-[#111111]'
+                  }`}
+                >
+                  Keys {hud.keysEnabled ? 'On' : 'Off'}
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowGuide(true)}
+              aria-label="Explain toggleable additions"
+              title="How each toggle works"
+              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+            >
+              <HelpCircle size={15} />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
+              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+            >
+              {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+              className="inline-flex items-center justify-center w-8 h-8 text-[#404040] hover:text-[#111111] bg-white border border-[#D4D4D0] rounded-md hover:border-[#111111] transition-colors shrink-0 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+          </div>
+        </header>
+
+        {/* Quiet unboxed live telemetry row */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px] font-mono text-[#525252] tabular-nums w-full ${
+            isFullscreen ? 'mb-1.5 max-w-[1000px]' : 'mb-2'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span>
+              Best <strong className="font-semibold text-[#111111]">{formatTime(bestForMode)}</strong>
+            </span>
+            <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+            {hud.adaptiveEnabled ? (
+              <span>
+                Level{' '}
+                <strong className="font-semibold text-[#111111]">{hud.adaptiveLevel}</strong>
+              </span>
+            ) : (
+              <span>
+                Tier {hud.tierLabel}{' '}
+                <strong className="font-semibold text-[#111111]">{hud.tierName}</strong>
+              </span>
+            )}
+            <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+            <span>{hud.speedMultiplier.toFixed(2)}×</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {hud.zonesEnabled && (
+              <>
+                <span>
+                  Marks <strong className="font-semibold text-[#111111]">{hud.zonesHit}</strong>
+                </span>
+                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+              </>
+            )}
+            {hud.keysEnabled && (
+              <>
+                <span>
+                  Keys <strong className="font-semibold text-[#111111]">{hud.keysHit}</strong>
+                </span>
+                <span aria-hidden="true" className="text-[#A3A3A3]">·</span>
+              </>
+            )}
+            <span>
+              Grazes <strong className="font-semibold text-[#111111]">{hud.grazes}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Active Dual-Task Cognitive Drill bar — sits cleanly ABOVE the arena, never obstructing balls */}
+        {drillMode !== 'off' && hud.state === 'PLAYING' && drillPrompt && (
+          <div
+            className={`w-full mb-2 px-3.5 py-2 bg-white border border-[#111111] flex flex-wrap items-center justify-between gap-3 ${
+              isFullscreen ? 'max-w-[1000px]' : ''
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span
+                className="font-mono text-[18px] sm:text-[20px] font-semibold tracking-tight leading-none whitespace-nowrap"
+                style={{ color: drillPrompt.inkColor ?? '#111111' }}
+              >
+                {drillPrompt.text}
+              </span>
+              <span className="text-xs text-[#525252] whitespace-nowrap">
+                {drillPrompt.subLabel}
+              </span>
+              {drillStats.lastResult && !drillPrompt.isBaseline && (
+                <span
+                  className={`font-mono text-xs font-semibold ${
+                    drillStats.lastResult === 'correct' ? 'text-[#15803D]' : 'text-[#DC2626]'
+                  }`}
+                >
+                  {drillStats.lastResult === 'correct' ? '✓' : '✗'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
+              {drillAccuracy !== null && (
+                <span className="hidden sm:inline text-[#525252]">
+                  {drillAccuracy}% · {drillAvgMs}ms
+                </span>
+              )}
+              {drillPrompt.isBaseline ? (
+                <button
+                  type="button"
+                  onClick={() => handleDrillAnswer('right')}
+                  className="px-2.5 py-1 border border-[#D4D4D0] rounded text-[#111111] hover:border-[#111111] cursor-pointer whitespace-nowrap"
+                >
+                  → Got it
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleDrillAnswer('left')}
+                    className="px-2.5 py-1 border border-[#D4D4D0] rounded text-[#111111] hover:border-[#111111] cursor-pointer whitespace-nowrap"
+                  >
+                    ← {drillPrompt.leftLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDrillAnswer('right')}
+                    className="px-2.5 py-1 border border-[#D4D4D0] rounded text-[#111111] hover:border-[#111111] cursor-pointer whitespace-nowrap"
+                  >
+                    {drillPrompt.rightLabel} →
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Dominant Arena Frame */}
+        <div
+          className={`relative bg-white border-[2.5px] border-[#111111] overflow-hidden ${
+            isFullscreen ? 'h-[calc(100vh-124px)] w-auto max-w-full min-h-0' : 'w-full'
+          }`}
+          style={{ aspectRatio: `${ARENA_WIDTH} / ${ARENA_HEIGHT}` }}
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerLeave={handleCanvasPointerLeave}
+            className={`block w-full h-full ${
+              hud.state === 'PLAYING' ? 'arena-canvas' : 'arena-canvas-idle'
+            }`}
+          />
+
+          {/* TITLE MENU overlay */}
+          {hud.state === 'TITLE_MENU' && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/62 backdrop-blur-[1.5px] p-6">
+              <div className="max-w-[420px] w-full text-center">
+                <h2 className="font-display text-[30px] sm:text-[36px] font-bold tracking-tight text-[#111111] leading-[1.08] text-balance">
+                  Outread every angle.
+                </h2>
+                <p className="mt-2.5 text-[14px] text-[#404040] leading-relaxed">
+                  {hud.mode === 'iq_max'
+                    ? hud.adaptiveEnabled
+                      ? '9 threat types, no dash. Solid balls bounce off each other; danger types phase straight through traffic. Ratchets harder every run past 12s.'
+                      : '9 threat types at 40-second speed with no dash. Solid balls bounce off each other while smart threats slice straight through traffic.'
+                    : hud.adaptiveEnabled
+                      ? 'Pure gray spheres only. Ratchets speed and density upward against your Classic peak level.'
+                      : 'Pure survival at 40-second speed. Gray spheres bounce off each other and accelerate continuously.'}
+                </p>
+
+                <div className="mt-6 flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    className="inline-flex items-center justify-center gap-2 px-7 py-2.5 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Play size={15} fill="currentColor" />
+                    <span>Play</span>
+                  </button>
+                </div>
+
+                {hud.adaptiveEnabled ? (
+                  <p className="mt-4 font-mono text-xs text-[#525252] tabular-nums">
+                    {hud.mode === 'iq_max' ? 'Max' : 'Classic'} Level {currentAdaptiveProfile.rating}
+                    {currentAdaptiveProfile.sessionsCount > 0
+                      ? ` · Peak ${currentAdaptiveProfile.peakRating} · Avg ${currentAdaptiveProfile.emaSurvival.toFixed(1)}s`
+                      : ' · Calibrates automatically as you play'}
+                  </p>
+                ) : (
+                  bestForMode > 0 && (
+                    <p className="mt-4 font-mono text-xs text-[#525252] tabular-nums">
+                      Personal best {formatTime(bestForMode)}
+                    </p>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* PAUSED overlay */}
+          {hud.state === 'PAUSED' && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[2px] p-6">
+              <div className="text-center">
+                <h2 className="font-display text-[28px] font-bold tracking-tight text-[#111111]">
+                  Paused
+                </h2>
+                <p className="mt-1 font-mono text-xs text-[#525252] tabular-nums">
+                  {formatTime(hud.score)} · Tier {hud.tierLabel} {hud.tierName}
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePause}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Play size={14} fill="currentColor" />
+                    <span>Resume</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw size={14} />
+                    <span>Restart</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* GAME OVER overlay */}
+          {hud.state === 'GAME_OVER' && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/74 backdrop-blur-[1.5px] p-6">
+              <div className="w-full max-w-[360px] bg-white border border-[#111111] p-6 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+                <p className="font-mono text-xs text-[#DC2626] font-medium">
+                  {hud.isNewBest
+                    ? 'New personal best'
+                    : hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`}
+                </p>
+
+                <div className="mt-1.5 font-mono text-[42px] font-semibold tracking-tight leading-none text-[#111111] tabular-nums">
+                  {hud.score.toFixed(1)}
+                  <span className="text-[18px] text-[#737373] ml-0.5">s</span>
+                </div>
+
+                {(() => {
+                  const showMarks = (hud.zonesEnabled || hud.zonesHit > 0) && drillStats.answered === 0;
+                  const showKeys = (hud.keysEnabled || hud.keysHit > 0) && drillStats.answered === 0;
+                  const colCount =
+                    drillStats.answered > 0
+                      ? 4
+                      : 2 + (showMarks ? 1 : 0) + (showKeys ? 1 : 0);
+                  const gridColsClass =
+                    colCount === 4
+                      ? 'grid-cols-4'
+                      : colCount === 3
+                        ? 'grid-cols-3'
+                        : 'grid-cols-2';
+                  return (
+                    <div className={`mt-5 grid ${gridColsClass} border-t border-b border-[#E5E5E5] py-3 font-mono tabular-nums`}>
+                      <div className="border-r border-[#E5E5E5]">
+                        <div className="text-[11px] text-[#737373]">Grazes</div>
+                        <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                          {hud.grazes}
+                        </div>
+                      </div>
+                      {showMarks && (
+                        <div className="border-r border-[#E5E5E5]">
+                          <div className="text-[11px] text-[#737373]">Marks</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                            {hud.zonesHit}
+                          </div>
+                        </div>
+                      )}
+                      {showKeys && (
+                        <div className="border-r border-[#E5E5E5]">
+                          <div className="text-[11px] text-[#737373]">Keys</div>
+                          <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                            {hud.keysHit}
+                          </div>
+                        </div>
+                      )}
+                      <div className={drillStats.answered > 0 ? 'border-r border-[#E5E5E5]' : ''}>
+                        <div className="text-[11px] text-[#737373]">Best</div>
+                        <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                          {bestForMode.toFixed(1)}s
+                        </div>
+                      </div>
+                      {drillStats.answered > 0 && (
+                        <>
+                          <div className="border-r border-[#E5E5E5]">
+                            <div className="text-[11px] text-[#737373]">Acc</div>
+                            <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                              {drillAccuracy}%
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-[#737373]">Avg</div>
+                            <div className="mt-0.5 text-[15px] font-semibold text-[#111111]">
+                              {drillAvgMs}ms
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {hud.adaptiveEnabled ? (
+                  <p className="mt-3 text-xs font-mono tabular-nums text-[#404040]">
+                    Level {currentAdaptiveProfile.rating - currentAdaptiveProfile.lastDelta} →{' '}
+                    <strong className="text-[#111111] font-semibold">
+                      {currentAdaptiveProfile.rating}
+                    </strong>
+                    {currentAdaptiveProfile.lastDelta !== 0 && (
+                      <span
+                        className={`ml-1 font-semibold ${
+                          currentAdaptiveProfile.lastDelta > 0
+                            ? 'text-[#15803D]'
+                            : 'text-[#DC2626]'
+                        }`}
+                      >
+                        ({currentAdaptiveProfile.lastDelta > 0 ? '+' : ''}
+                        {currentAdaptiveProfile.lastDelta})
+                      </span>
+                    )}
+                    <span className="block text-[11px] text-[#737373] mt-0.5">
+                      {currentAdaptiveProfile.lastReason}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="mt-3 text-xs text-[#525252] font-mono">
+                    Tier {hud.tierLabel} · {hud.tierName}
+                    {hud.isNewBest
+                      ? ` · ${hud.failReason ?? `Hit by ${getArchetypeDisplayName(hud.killedBy)}`}`
+                      : ''}
+                  </p>
+                )}
+
+                <div className="mt-5 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStart}
+                    className="inline-flex items-center justify-center gap-2 flex-1 px-5 py-2.5 bg-[#111111] text-white text-sm font-medium rounded-md hover:bg-[#2A2A2A] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw size={14} />
+                    <span>Play Again</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReturnTitle}
+                    className="px-4 py-2.5 bg-white text-[#111111] border border-[#D4D4D0] text-sm font-medium rounded-md hover:border-[#111111] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Menu
+                  </button>
+                </div>
+
+                {canRecordVideo && (lastRecording || isSavingVideo) && (
+                  <button
+                    type="button"
+                    onClick={handleSaveLastRun}
+                    disabled={isSavingVideo || !lastRecording}
+                    className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#F5F5F3] text-[#111111] border border-[#D4D4D0] text-xs font-medium rounded-md hover:border-[#111111] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download size={13} />
+                    <span>
+                      {isSavingVideo
+                        ? 'Saving clip…'
+                        : `Save ${videoExt === 'mp4' ? 'MP4' : '.webm'} (${lastRecording ? lastRecording.durationSec.toFixed(1) : '0.0'}s)`}
+                    </span>
+                  </button>
+                )}
+
+                <p className="mt-3 font-mono text-[11px] text-[#737373]">
+                  Press Space or Enter to restart
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Dual-task Mind Drill selector + threat key (hidden cleanly in fullscreen while playing) */}
+        {!isFullscreen && (
+          <>
+            <section className="mt-4 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-medium text-[#111111] whitespace-nowrap">
+                  Cognitive drill
+                </span>
+                <div
+                  className="inline-flex items-center p-0.5 bg-[#E4E4E0] rounded-md"
+                  role="tablist"
+                  aria-label="Cognitive drill mode"
+                >
+                  {DRILL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={drillMode === opt.value}
+                      onClick={() => handleDrillModeChange(opt.value)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        drillMode === opt.value
+                          ? 'bg-[#FFFFFF] text-[#111111] shadow-xs'
+                          : 'text-[#525252] hover:text-[#111111]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-[#666666]">
+                {drillMode === 'off'
+                  ? 'F fullscreen · P pause · M mute'
+                  : `${DRILL_OPTIONS.find((d) => d.value === drillMode)?.skill} · Answer with ← / → or A / D`}
+              </span>
+            </section>
+
+            {/* Below-arena threat key */}
+            {hud.mode !== 'classic' ? (
+              <section className="mt-3 pt-3 border-t border-[#DFDFDB]">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-3">
+                  {ARCHETYPE_ORDER.map((type) => {
+                    const meta = ARCHETYPE_META[type];
+                    const active =
+                      !hud.adaptiveEnabled || hud.unlockedArchetypes.includes(type);
+                    return (
+                      <div
+                        key={type}
+                        className={`flex items-start gap-2 transition-opacity duration-200 ${
+                          active ? 'opacity-100' : 'opacity-40'
+                        }`}
+                      >
+                        <div className="mt-0.5">
+                          <ArchetypeGlyph archetype={type} size={18} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-1.5 min-w-0">
+                            <span className="text-[12px] font-semibold text-[#111111] leading-tight truncate">
+                              {meta.name}
+                            </span>
+                            <span
+                              className={`font-mono text-[9.5px] leading-none shrink-0 ${
+                                meta.physics === 'phase' ? 'text-[#DC2626]' : 'text-[#737373]'
+                              }`}
+                            >
+                              {meta.physics}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#666666] leading-snug mt-0.5">
+                            {meta.hint}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : (
+              <section className="mt-3 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-2 text-xs text-[#525252]">
+                <span>Classic mode: flat gray spheres accelerate continuously from every edge and angle.</span>
+                <span className="font-mono text-[#737373]">P pause · M mute</span>
+              </section>
+            )}
+
+            {/* Recent runs history + Save last run + Adaptive reset */}
+            {(recentForMode.length > 0 || hud.adaptiveEnabled || (canRecordVideo && lastRecording)) && (
+              <section className="mt-3 pt-3 border-t border-[#DFDFDB] flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-[#666666] tabular-nums">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                  {recentForMode.length > 0 && (
+                    <>
+                      <span className="font-sans font-medium text-[#404040]">Recent</span>
+                      {recentForMode.map((run) => (
+                        <span key={run.id} className="whitespace-nowrap">
+                          <strong className="text-[#111111] font-medium">{run.score.toFixed(1)}s</strong>
+                          <span className="text-[#A3A3A3] mx-1">/</span>
+                          {run.adaptive && run.levelAfter !== undefined
+                            ? `Lv ${run.levelAfter}`
+                            : run.tierName}
+                        </span>
+                      ))}
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-4">
+                  {canRecordVideo && lastRecording && !isSavingVideo && (
+                    <button
+                      type="button"
+                      onClick={handleSaveLastRun}
+                      className="font-sans text-[11px] text-[#666666] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                    >
+                      Save last run (.{lastRecording.extension})
+                    </button>
+                  )}
+                  {hud.adaptiveEnabled && currentAdaptiveProfile.sessionsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetAdaptive}
+                      className="font-sans text-[11px] text-[#666666] hover:text-[#111111] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                    >
+                      Reset level
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Additions guide modal */}
+      {showGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1.5px] p-3 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="additions-guide-title"
+          onClick={() => setShowGuide(false)}
+        >
+          <div
+            className="w-full max-w-[440px] max-h-[calc(100dvh-24px)] flex flex-col bg-white border border-[#111111] p-4 sm:p-5 shadow-[0_12px_36px_rgba(0,0,0,0.12)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-[#E5E5E5] shrink-0">
+              <div>
+                <h2
+                  id="additions-guide-title"
+                  className="font-display text-[17px] font-bold tracking-tight text-[#111111] leading-tight"
+                >
+                  Toggleable additions
+                </h2>
+                <p className="mt-0.5 text-[11.5px] text-[#666666]">
+                  Mix and match any layer in Max or Classic.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                aria-label="Close guide"
+                className="inline-flex items-center justify-center w-7 h-7 text-[#525252] hover:text-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer shrink-0"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="divide-y divide-[#EFEFEF] text-[12px] leading-snug overflow-y-auto min-h-0 pr-1">
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Adaptive</span>
+                  <span className="font-mono text-[10.5px] text-[#737373]">
+                    {hud.adaptiveEnabled ? 'On' : 'Off'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  Scales threat speed, spawn rate, and wave variety per mode. Starts at 40s pace, climbs every second, and keeps a floor near your peak rating.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Marks</span>
+                  <span className="font-mono text-[10.5px] text-[#737373]">
+                    {hud.zonesEnabled ? 'On' : 'Off'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  Alternates one target at a time: a fast-bouncing{' '}
+                  <strong className="font-medium text-[#0284C7]">light-blue orb (+)</strong> and a{' '}
+                  <strong className="font-medium text-[#111111]">dashed zone</strong> placed away from you. Missing either ends the run immediately.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Keys</span>
+                  <span className="font-mono text-[10.5px] text-[#737373]">
+                    {hud.keysEnabled ? 'On' : 'Off'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  Shows <span className="font-mono text-[#111111]">W</span>,{' '}
+                  <span className="font-mono text-[#111111]">A</span>,{' '}
+                  <span className="font-mono text-[#111111]">S</span>, or{' '}
+                  <span className="font-mono text-[#111111]">D</span> inside your cursor dot (1.65s → 0.95s). Wrong key or timeout ends the run immediately.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="font-semibold text-[#111111]">Cognitive drill</span>
+                  <span className="font-mono text-[10.5px] text-[#737373] capitalize">
+                    {drillMode}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[#525252]">
+                  Optional top bar (<span className="font-medium text-[#111111]">Math</span>,{' '}
+                  <span className="font-medium text-[#111111]">Stroop</span>,{' '}
+                  <span className="font-medium text-[#111111]">Recall</span>). Answer with{' '}
+                  <span className="font-mono text-[#111111]">←</span> /{' '}
+                  <span className="font-mono text-[#111111]">→</span> (or{' '}
+                  <span className="font-mono text-[#111111]">A</span> /{' '}
+                  <span className="font-mono text-[#111111]">D</span> when Keys is off).
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-2.5 border-t border-[#E5E5E5] flex items-center justify-between gap-3 shrink-0">
+              <span className="font-mono text-[10px] text-[#737373]">
+                F fullscreen · P pause · M mute
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                className="px-3.5 py-1.5 bg-[#111111] text-white text-xs font-medium rounded-md hover:bg-[#2A2A2A] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

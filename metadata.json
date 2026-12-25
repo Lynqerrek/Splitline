@@ -1,0 +1,6 @@
+{
+  "name": "MouseDash IQ",
+  "description": "A minimalist mouse-dodging survival game with escalating difficulty, predictive ball archetypes, near-miss grazing, and coordinated wave patterns.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
