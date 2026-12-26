@@ -59,6 +59,7 @@ import {
   FONT_KEY,
   FONT_MAP_LABEL,
   FONT_SCORE,
+  getSplitterVisualRadius,
   GRAZE_COOLDOWN_REDUCTION,
   GRAZE_MARGIN,
   HALF_PI,
@@ -70,9 +71,11 @@ import {
   ORB_DEATH_LABELS,
   OrbDeathAnim,
   PLAYER_RADIUS,
+  PolySweepOut,
   SHARD_OFFSETS,
   SPAWN_FAR_DIST_SQ,
   SPAWN_GRACE_DURATION,
+  sweptMinDistToQuadInto,
   TWO_PI,
 } from './constants';
 import { DailyChallenge } from './daily';
@@ -291,7 +294,7 @@ export class MouseDashEngine {
   private waveWarnings: WaveWarningBar[] = [];
   private pendingWaveSpawns: PendingWaveSpawn[] = [];
 
-  // Lightweight run-review telemetry (sampled 4Hz during PLAYING only)
+  // High-smoothness run-review telemetry (sampled 20Hz during PLAYING for 60fps interpolated replay)
   private reviewSnapshots: RunSnapshot[] = [];
   private reviewEvents: RawTelemetryEvent[] = [];
   private reviewSampleTimer = 0;
@@ -1456,7 +1459,7 @@ export class MouseDashEngine {
       return;
     }
 
-    // Track wave clear survival check + sample 4Hz review snapshots
+    // Track wave clear survival check + sample 20Hz review snapshots (smooth 60fps interpolated replay)
     if (this.activeWaveSurvivalName !== null) {
       this.activeWaveSurvivalTimer -= dt;
       if (this.activeWaveSurvivalTimer <= 0) {
@@ -1466,7 +1469,13 @@ export class MouseDashEngine {
     }
     this.reviewSampleTimer -= dt;
     if (this.reviewSampleTimer <= 0) {
-      this.reviewSampleTimer = 0.25;
+      const sampleInterval =
+        this.reviewSnapshots.length < 1800
+          ? 0.05
+          : this.reviewSnapshots.length < 2300
+            ? 0.14
+            : 0.28;
+      this.reviewSampleTimer = sampleInterval;
       this.captureReviewSnapshot(false);
     }
   }
@@ -1661,7 +1670,7 @@ export class MouseDashEngine {
 
     const dx = this.playerX - this.zoneX;
     const dy = this.playerY - this.zoneY;
-    const touchR = PLAYER_RADIUS + this.zoneRadius + (this.activeMarkType === 'blue' ? 2 : 0);
+    const touchR = PLAYER_RADIUS + this.zoneRadius;
     if (dx * dx + dy * dy <= touchR * touchR) {
       const wasBlue = this.activeMarkType === 'blue';
       const timeLeft = Math.max(0, this.zoneTimeLeft);
@@ -2017,37 +2026,94 @@ export class MouseDashEngine {
     let bestHitBx = 0;
     let bestHitBy = 0;
 
+    const polyOut: PolySweepOut = { dist: 0, t: 1 };
+    const hitGrace = HIT_FORGIVENESS + extraCurveGrace;
+
     const postCount = balls.length;
     for (let i = postCount - 1; i >= 0; i--) {
       const b = balls[i];
-      const hitRadius = PLAYER_RADIUS + b.radius - HIT_FORGIVENESS - extraCurveGrace;
-      const hitRadiusSq = hitRadius * hitRadius;
-
+      const arch = b._archId;
       let dSq: number;
       let hitT = 1;
-      if (doPlayerSweep) {
-        // Exact relative-motion closest approach between player(prev->cur) and ball(prev->cur)
-        const bmx = b.x - b.prevX;
-        const bmy = b.y - b.prevY;
-        const rx = ppx - b.prevX;
-        const ry = ppy - b.prevY;
-        const rvx = pmx - bmx;
-        const rvy = pmy - bmy;
-        const rvLenSq = rvx * rvx + rvy * rvy;
-        const tRaw = rvLenSq > 1e-6 ? -(rx * rvx + ry * rvy) / rvLenSq : 0;
-        hitT = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
-        const cx = rx + rvx * hitT;
-        const cy = ry + rvy * hitT;
-        dSq = cx * cx + cy * cy;
+      let isHit = false;
+      let isGraze = false;
+
+      if (arch === ARCH_SNIPER || arch === ARCH_CHARGER) {
+        const rx0 = (doPlayerSweep ? ppx : px) - b.prevX;
+        const ry0 = (doPlayerSweep ? ppy : py) - b.prevY;
+        const rx1 = px - b.x;
+        const ry1 = py - b.y;
+        const r = b.radius;
+
+        if (arch === ARCH_SNIPER) {
+          const len = Math.sqrt(b.vx * b.vx + b.vy * b.vy) || 1;
+          const cos = b.vx / len;
+          const sin = b.vy / len;
+          const wingBack = -r * 0.3;
+          const wingSide = r * 0.85;
+          sweptMinDistToQuadInto(
+            rx0,
+            ry0,
+            rx1,
+            ry1,
+            cos * r * 1.65,
+            sin * r * 1.65,
+            cos * wingBack - sin * wingSide,
+            sin * wingBack + cos * wingSide,
+            -cos * r * 1.35,
+            -sin * r * 1.35,
+            cos * wingBack + sin * wingSide,
+            sin * wingBack - cos * wingSide,
+            polyOut,
+          );
+        } else {
+          // Exact axis-aligned diamond matching charger sprite
+          sweptMinDistToQuadInto(rx0, ry0, rx1, ry1, 0, -r, r, 0, 0, r, -r, 0, polyOut);
+        }
+
+        const shapeDist = polyOut.dist;
+        hitT = polyOut.t;
+        dSq = shapeDist * shapeDist;
+        const polyHitDist = PLAYER_RADIUS - hitGrace;
+        const polyGrazeDist = PLAYER_RADIUS + GRAZE_MARGIN;
+        isHit = shapeDist <= polyHitDist;
+        isGraze = !isHit && shapeDist <= polyGrazeDist;
       } else {
-        dSq = distSqPointToSegment(px, py, b.prevX, b.prevY, b.x, b.y);
+        const effR =
+          arch === ARCH_SPLITTER
+            ? getSplitterVisualRadius(b.radius, b.age, b.splitAtAge)
+            : b.radius;
+        const hitRadius = PLAYER_RADIUS + effR - hitGrace;
+        const hitRadiusSq = hitRadius * hitRadius;
+
+        if (doPlayerSweep) {
+          // Exact relative-motion closest approach between player(prev->cur) and ball(prev->cur)
+          const bmx = b.x - b.prevX;
+          const bmy = b.y - b.prevY;
+          const rx = ppx - b.prevX;
+          const ry = ppy - b.prevY;
+          const rvx = pmx - bmx;
+          const rvy = pmy - bmy;
+          const rvLenSq = rvx * rvx + rvy * rvy;
+          const tRaw = rvLenSq > 1e-6 ? -(rx * rvx + ry * rvy) / rvLenSq : 0;
+          hitT = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
+          const cx = rx + rvx * hitT;
+          const cy = ry + rvy * hitT;
+          dSq = cx * cx + cy * cy;
+        } else {
+          dSq = distSqPointToSegment(px, py, b.prevX, b.prevY, b.x, b.y);
+        }
+
+        const grazeRadius = PLAYER_RADIUS + effR + GRAZE_MARGIN;
+        isHit = dSq <= hitRadiusSq;
+        isGraze = !isHit && dSq <= grazeRadius * grazeRadius;
       }
 
       if (dSq <= CROWD_RADIUS_SQ && b.hasEntered) {
         nearbyCount += 1;
       }
 
-      if (canCollide && dSq <= hitRadiusSq && hitT < earliestT) {
+      if (canCollide && isHit && hitT < earliestT) {
         earliestT = hitT;
         hitBall = b;
         if (doPlayerSweep) {
@@ -2058,12 +2124,9 @@ export class MouseDashEngine {
         }
       }
 
-      if (!b.grazed && b.hasEntered && canCollide) {
-        const grazeRadius = PLAYER_RADIUS + b.radius + GRAZE_MARGIN;
-        if (dSq <= grazeRadius * grazeRadius && dSq > hitRadiusSq) {
-          b.grazed = true;
-          this.registerGraze();
-        }
+      if (!b.grazed && b.hasEntered && canCollide && isGraze) {
+        b.grazed = true;
+        this.registerGraze();
       }
     }
 
@@ -2370,8 +2433,9 @@ export class MouseDashEngine {
         : 'Run Ended');
     const deathSnapIdx = this.captureReviewSnapshot(true);
     this.reviewEvents.push({
-      t: this.elapsed,
+      t: Number(this.elapsed.toFixed(3)),
       type: 'death',
+      killerId: killer?.id,
       snapshotIndex: deathSnapIdx,
     });
     this.lastRunAnalysis = buildRunAnalysis({
@@ -2413,8 +2477,8 @@ export class MouseDashEngine {
   }
 
   private captureReviewSnapshot(isDeath: boolean): number {
-    // Cap history at 420 frames (~105s at 4Hz) by keeping newest & thinning oldest only if huge
-    if (!isDeath && this.reviewSnapshots.length >= 420) {
+    // Allow up to 2600 frames (~90s at 20Hz + adaptive tail beyond 90s)
+    if (!isDeath && this.reviewSnapshots.length >= 2600) {
       return this.reviewSnapshots.length - 1;
     }
 
@@ -2423,7 +2487,7 @@ export class MouseDashEngine {
     let nearestDist = 999;
     let nearCount = 0;
     const snapBalls: SnapshotBall[] = [];
-    const maxSnapBalls = 44;
+    const maxSnapBalls = 60;
 
     for (let i = 0; i < len; i++) {
       const b = balls[i];
@@ -2432,8 +2496,17 @@ export class MouseDashEngine {
       const gap = Math.sqrt(dx * dx + dy * dy) - (PLAYER_RADIUS + b.radius);
       if (gap < nearestDist) nearestDist = gap;
       if (gap < 115) nearCount += 1;
-      if (snapBalls.length < maxSnapBalls && b.x > -24 && b.x < ARENA_WIDTH + 24 && b.y > -24 && b.y < ARENA_HEIGHT + 24) {
-        snapBalls.push({ x: Math.round(b.x), y: Math.round(b.y), r: b.radius, arch: b.archetype });
+      if (snapBalls.length < maxSnapBalls && b.x > -32 && b.x < ARENA_WIDTH + 32 && b.y > -32 && b.y < ARENA_HEIGHT + 32) {
+        snapBalls.push({
+          id: b.id,
+          x: Math.round(b.x * 10) / 10,
+          y: Math.round(b.y * 10) / 10,
+          vx: Math.round(b.vx),
+          vy: Math.round(b.vy),
+          r: b.radius,
+          arch: b.archetype,
+          bounces: b.archetype === 'bouncer' ? b.bouncesLeft : undefined,
+        });
       }
     }
 
@@ -2468,14 +2541,16 @@ export class MouseDashEngine {
           end: w.end,
           gapStart: w.gapStart,
           gapEnd: w.gapEnd,
+          progress: w.duration > 0 ? clamp(w.elapsed / w.duration, 0, 1) : 1,
         });
       }
     }
 
     const snap: RunSnapshot = {
-      t: Number(this.elapsed.toFixed(2)),
-      px: Math.round(this.playerX),
-      py: Math.round(this.playerY),
+      t: Number(this.elapsed.toFixed(3)),
+      px: Math.round(this.playerX * 10) / 10,
+      py: Math.round(this.playerY * 10) / 10,
+      dashActive: this.dashTimer > 0,
       balls: snapBalls,
       zone: this.zoneActive
         ? {
@@ -2483,9 +2558,14 @@ export class MouseDashEngine {
             y: Math.round(this.zoneY),
             r: this.zoneRadius,
             kind: this.activeMarkType === 'blue' ? 'blue' : 'zone',
+            frac: this.zoneDuration > 0 ? clamp(this.zoneTimeLeft / this.zoneDuration, 0, 1) : 1,
           }
         : null,
       keyChar: this.keyPromptActive ? this.keyPromptChar : null,
+      keyFrac:
+        this.keyPromptActive && this.keyPromptDuration > 0
+          ? clamp(this.keyPromptTimeLeft / this.keyPromptDuration, 0, 1)
+          : undefined,
       warnings,
       evalScore,
       nearestDist: nearestDist === 999 ? 200 : Math.max(0, nearestDist),
@@ -2506,7 +2586,7 @@ export class MouseDashEngine {
     if (this.state !== 'PLAYING') return;
     const snapIdx = this.captureReviewSnapshot(false);
     this.reviewEvents.push({
-      t: Number(this.elapsed.toFixed(2)),
+      t: Number(this.elapsed.toFixed(3)),
       type,
       value,
       extra,
@@ -2520,8 +2600,10 @@ export class MouseDashEngine {
     this.waveBanner = text;
     this.waveBannerTimer = 2.4;
     if (text.startsWith('Wave · ')) {
-      this.activeWaveSurvivalName = text.slice(7);
+      const waveName = text.slice(7);
+      this.activeWaveSurvivalName = waveName;
       this.activeWaveSurvivalTimer = 2.15;
+      this.recordReviewEvent('wave_start', undefined, undefined, waveName);
     }
   }
 
@@ -3725,7 +3807,7 @@ export class MouseDashEngine {
         ctx.beginPath();
         for (let i = 0; i < bouncers.length; i++) {
           const b = bouncers[i];
-          const r = b.radius - 1.5;
+          const r = b.radius - 2.3;
           ctx.moveTo(b.x + r, b.y);
           ctx.arc(b.x, b.y, r, 0, TWO_PI);
         }
@@ -3745,7 +3827,7 @@ export class MouseDashEngine {
         for (let i = 0; i < bouncers.length; i++) {
           const b = bouncers[i];
           if (b.bouncesLeft > 0) {
-            const rr = b.radius + 1.5;
+            const rr = b.radius - 0.8;
             ctx.moveTo(b.x + rr, b.y);
             ctx.arc(b.x, b.y, rr, 0, TWO_PI);
           }
@@ -3758,7 +3840,7 @@ export class MouseDashEngine {
         for (let i = 0; i < bouncers.length; i++) {
           const b = bouncers[i];
           if (b.bouncesLeft <= 0) {
-            const rr = b.radius + 1.5;
+            const rr = b.radius - 0.8;
             ctx.moveTo(b.x + rr, b.y);
             ctx.arc(b.x, b.y, rr, 0, TWO_PI);
           }
@@ -3786,7 +3868,7 @@ export class MouseDashEngine {
         const b = splitters[i];
         const timeLeft = b.splitAtAge - b.age;
         const pulsing = timeLeft < 0.45 && timeLeft > 0;
-        const r = pulsing ? b.radius * (1 + Math.sin(b.age * 36) * 0.08) : b.radius;
+        const r = getSplitterVisualRadius(b.radius, b.age, b.splitAtAge);
 
         ctx.fillStyle = pulsing ? '#DC2626' : '#111111';
         ctx.beginPath();
@@ -3963,11 +4045,11 @@ export class MouseDashEngine {
         } else {
           ctx.fillStyle = flash ? '#DC2626' : '#111111';
           ctx.beginPath();
-          ctx.arc(b.x, b.y, b.radius - 2, 0, TWO_PI);
+          ctx.arc(b.x, b.y, b.radius, 0, TWO_PI);
           ctx.fill();
           ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
-          ctx.arc(b.x, b.y, 2.7, 0, TWO_PI);
+          ctx.arc(b.x, b.y, 2.9, 0, TWO_PI);
           ctx.fill();
         }
       }
@@ -4154,13 +4236,13 @@ export class MouseDashEngine {
       } else {
         ctx.fillStyle = '#111111';
         ctx.beginPath();
-        ctx.arc(b.x, b.y, b.radius - 1.5, 0, TWO_PI);
+        ctx.arc(b.x, b.y, b.radius - 2.3, 0, TWO_PI);
         ctx.fill();
       }
       ctx.strokeStyle = b.bouncesLeft > 0 ? '#111111' : '#9CA3AF';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius + 1.5, 0, TWO_PI);
+      ctx.arc(b.x, b.y, b.radius - 0.8, 0, TWO_PI);
       ctx.stroke();
       if (b.bouncesLeft > 0) {
         ctx.fillStyle = '#FFFFFF';
@@ -4172,18 +4254,20 @@ export class MouseDashEngine {
       return;
     }
     if (b.archetype === 'splitter') {
+      const r = getSplitterVisualRadius(b.radius, b.age, b.splitAtAge);
+      const ratio = r / b.radius;
       ctx.fillStyle = '#111111';
       ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius, 0, TWO_PI);
+      ctx.arc(b.x, b.y, r, 0, TWO_PI);
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
       for (let j = 0; j < 3; j++) {
         const ang = b.age * 2.5 + (TWO_PI * j) / 3;
-        const dx = b.x + Math.cos(ang) * 5.2;
-        const dy = b.y + Math.sin(ang) * 5.2;
-        ctx.moveTo(dx + 2.2, dy);
-        ctx.arc(dx, dy, 2.2, 0, TWO_PI);
+        const dx = b.x + Math.cos(ang) * 5.2 * ratio;
+        const dy = b.y + Math.sin(ang) * 5.2 * ratio;
+        ctx.moveTo(dx + 2.2 * ratio, dy);
+        ctx.arc(dx, dy, 2.2 * ratio, 0, TWO_PI);
       }
       ctx.fill();
       return;
@@ -4237,14 +4321,14 @@ export class MouseDashEngine {
     // mine
     ctx.fillStyle = '#111111';
     ctx.beginPath();
-    ctx.arc(b.x, b.y, b.radius - 2, 0, TWO_PI);
+    ctx.arc(b.x, b.y, b.radius, 0, TWO_PI);
     ctx.fill();
     ctx.strokeStyle = '#DC2626';
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(b.x, b.y, 2.7, 0, TWO_PI);
+    ctx.arc(b.x, b.y, 2.9, 0, TWO_PI);
     ctx.fill();
   }
 

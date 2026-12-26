@@ -381,6 +381,120 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.17);
   }
+
+  public playReviewCue(
+    grade:
+      | 'quadrilliant'
+      | 'best'
+      | 'tricky'
+      | 'great'
+      | 'optimal'
+      | 'sharp'
+      | 'solid'
+      | 'slip'
+      | 'blunder',
+  ) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (grade === 'quadrilliant') {
+      // Mythic shimmering 5-note prestige chord
+      [587.33, 880, 1174.66, 1479.98, 1760].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = i === 4 ? 'sine' : 'triangle';
+        const start = now + i * 0.045;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.042, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.38);
+      });
+      return;
+    }
+    if (grade === 'best') {
+      [784, 1046.5, 1318.5, 1568].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        const start = now + i * 0.04;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.038, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.26);
+      });
+      return;
+    }
+    if (grade === 'tricky') {
+      // Quick cheeky up-down-up glide for genuine feints & baits
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(493.88, now);
+      osc.frequency.exponentialRampToValueAtTime(739.99, now + 0.055);
+      osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.11);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.17);
+      gain.gain.setValueAtTime(0.042, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.24);
+      return;
+    }
+    if (grade === 'great' || grade === 'optimal' || grade === 'sharp') {
+      const freqs =
+        grade === 'great'
+          ? [659.25, 987.77]
+          : grade === 'optimal'
+            ? [587.33, 880]
+            : [523.25, 659.25];
+      freqs.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        const start = now + i * 0.04;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.032, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.18);
+      });
+      return;
+    }
+    if (grade === 'blunder') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(195, now);
+      osc.frequency.exponentialRampToValueAtTime(105, now + 0.18);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+      return;
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const f = grade === 'slip' ? 300 : 440;
+    osc.frequency.setValueAtTime(f, now);
+    gain.gain.setValueAtTime(0.028, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
 }
 
 export const soundEngine = new SoundEngine();

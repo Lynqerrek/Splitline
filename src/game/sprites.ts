@@ -237,11 +237,11 @@ export class SpriteCache {
       g.stroke();
     });
 
-    // Bouncer inner disc (r=12.5 - 1.5 = 11)
+    // Bouncer inner disc (paired with ring at r=11.7, lineWidth=1.6 => outer edge = exact 12.5px)
     this.bouncerDiscSprite = this.bakeSprite(24, 24, dpr, (g, cx, cy) => {
       g.fillStyle = '#111111';
       g.beginPath();
-      g.arc(cx, cy, 11, 0, TWO_PI);
+      g.arc(cx, cy, 10.2, 0, TWO_PI);
       g.fill();
     });
 
@@ -253,15 +253,15 @@ export class SpriteCache {
       g.fill();
     });
 
-    // Mine core disc (r=13.5 - 2 = 11.5, white center dot)
-    this.mineDiscSprite = this.bakeSprite(24, 24, dpr, (g, cx, cy) => {
+    // Mine core disc (exact r=13.5 hitbox match, white center dot)
+    this.mineDiscSprite = this.bakeSprite(28, 28, dpr, (g, cx, cy) => {
       g.fillStyle = '#111111';
       g.beginPath();
-      g.arc(cx, cy, 11.5, 0, TWO_PI);
+      g.arc(cx, cy, 13.5, 0, TWO_PI);
       g.fill();
       g.fillStyle = '#FFFFFF';
       g.beginPath();
-      g.arc(cx, cy, 2.7, 0, TWO_PI);
+      g.arc(cx, cy, 2.9, 0, TWO_PI);
       g.fill();
     });
 

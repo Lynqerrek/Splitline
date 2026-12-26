@@ -104,6 +104,199 @@ export function distSqPointToSegment(
   return dx * dx + dy * dy;
 }
 
+/** Single source of truth for a pulsing splitter's exact rendered & collision radius. */
+export function getSplitterVisualRadius(baseRadius: number, age: number, splitAtAge: number): number {
+  const timeLeft = splitAtAge - age;
+  if (timeLeft < 0.45 && timeLeft > 0) {
+    return baseRadius * (1 + Math.sin(age * 36) * 0.08);
+  }
+  return baseRadius;
+}
+
+export interface PolySweepOut {
+  dist: number;
+  t: number;
+}
+
+function pointInConvexQuadCCW(
+  px: number,
+  py: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): boolean {
+  const c0 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+  const c1 = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
+  const c2 = (x3 - x2) * (py - y2) - (y3 - y2) * (px - x2);
+  const c3 = (x0 - x3) * (py - y3) - (y0 - y3) * (px - x3);
+  return (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) || (c0 <= 0 && c1 <= 0 && c2 <= 0 && c3 <= 0);
+}
+
+function distSqPointToQuadBoundary(
+  px: number,
+  py: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): number {
+  let m = distSqPointToSegment(px, py, x0, y0, x1, y1);
+  const d1 = distSqPointToSegment(px, py, x1, y1, x2, y2);
+  if (d1 < m) m = d1;
+  const d2 = distSqPointToSegment(px, py, x2, y2, x3, y3);
+  if (d2 < m) m = d2;
+  const d3 = distSqPointToSegment(px, py, x3, y3, x0, y0);
+  if (d3 < m) m = d3;
+  return m;
+}
+
+function segIntersectT(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): number {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (denom > -1e-9 && denom < 1e-9) return 2;
+  const qpx = cx - ax;
+  const qpy = cy - ay;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return t;
+  return 2;
+}
+
+/**
+ * Exact minimum Euclidean distance and earliest parameter t in [0, 1] between
+ * relative point motion (ax,ay)->(bx,by) and a convex 4-vertex polygon centered at origin.
+ * Because distance to a convex polygon along a segment is piecewise convex, checking
+ * endpoints, edge intersections, and vertex projections is mathematically exact.
+ */
+export function sweptMinDistToQuadInto(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  out: PolySweepOut,
+): void {
+  if (pointInConvexQuadCCW(ax, ay, x0, y0, x1, y1, x2, y2, x3, y3)) {
+    out.dist = 0;
+    out.t = 0;
+    return;
+  }
+
+  let hitT = 2;
+  let t = segIntersectT(ax, ay, bx, by, x0, y0, x1, y1);
+  if (t < hitT) hitT = t;
+  t = segIntersectT(ax, ay, bx, by, x1, y1, x2, y2);
+  if (t < hitT) hitT = t;
+  t = segIntersectT(ax, ay, bx, by, x2, y2, x3, y3);
+  if (t < hitT) hitT = t;
+  t = segIntersectT(ax, ay, bx, by, x3, y3, x0, y0);
+  if (t < hitT) hitT = t;
+  if (hitT <= 1) {
+    out.dist = 0;
+    out.t = hitT;
+    return;
+  }
+
+  let bestDSq = distSqPointToQuadBoundary(ax, ay, x0, y0, x1, y1, x2, y2, x3, y3);
+  let bestT = 0;
+
+  const endDSq = pointInConvexQuadCCW(bx, by, x0, y0, x1, y1, x2, y2, x3, y3)
+    ? 0
+    : distSqPointToQuadBoundary(bx, by, x0, y0, x1, y1, x2, y2, x3, y3);
+  if (endDSq < bestDSq) {
+    bestDSq = endDSq;
+    bestT = 1;
+  }
+
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abLenSq = abx * abx + aby * aby;
+  if (abLenSq > 1e-6) {
+    const vxs0 = x0;
+    const vys0 = y0;
+    const vxs1 = x1;
+    const vys1 = y1;
+    const vxs2 = x2;
+    const vys2 = y2;
+    const vxs3 = x3;
+    const vys3 = y3;
+
+    // Project each polygon vertex onto relative motion segment and evaluate exact quad distance there
+    let vt = ((vxs0 - ax) * abx + (vys0 - ay) * aby) / abLenSq;
+    if (vt > 0 && vt < 1) {
+      const px = ax + abx * vt;
+      const py = ay + aby * vt;
+      const d = distSqPointToQuadBoundary(px, py, x0, y0, x1, y1, x2, y2, x3, y3);
+      if (d < bestDSq) {
+        bestDSq = d;
+        bestT = vt;
+      }
+    }
+    vt = ((vxs1 - ax) * abx + (vys1 - ay) * aby) / abLenSq;
+    if (vt > 0 && vt < 1) {
+      const px = ax + abx * vt;
+      const py = ay + aby * vt;
+      const d = distSqPointToQuadBoundary(px, py, x0, y0, x1, y1, x2, y2, x3, y3);
+      if (d < bestDSq) {
+        bestDSq = d;
+        bestT = vt;
+      }
+    }
+    vt = ((vxs2 - ax) * abx + (vys2 - ay) * aby) / abLenSq;
+    if (vt > 0 && vt < 1) {
+      const px = ax + abx * vt;
+      const py = ay + aby * vt;
+      const d = distSqPointToQuadBoundary(px, py, x0, y0, x1, y1, x2, y2, x3, y3);
+      if (d < bestDSq) {
+        bestDSq = d;
+        bestT = vt;
+      }
+    }
+    vt = ((vxs3 - ax) * abx + (vys3 - ay) * aby) / abLenSq;
+    if (vt > 0 && vt < 1) {
+      const px = ax + abx * vt;
+      const py = ay + aby * vt;
+      const d = distSqPointToQuadBoundary(px, py, x0, y0, x1, y1, x2, y2, x3, y3);
+      if (d < bestDSq) {
+        bestDSq = d;
+        bestT = vt;
+      }
+    }
+  }
+
+  out.dist = bestDSq > 0 ? Math.sqrt(bestDSq) : 0;
+  out.t = bestT;
+}
+
+
 export type DeathStyle =
   | 'supernova_rift'
   | 'aurora_shatter'
