@@ -185,6 +185,13 @@ export interface BlueQuizStats {
   bestStreak: number;
 }
 
+export interface NemesisEntry {
+  causeKey: string;
+  label: string;
+  archetype?: BallArchetype;
+  timestamp: number;
+}
+
 export interface SavedStats {
   bestScores: Record<GameMode, number>;
   bestIq: Record<GameMode, number>;
@@ -199,4 +206,5 @@ export interface SavedStats {
   adaptiveProfiles: Record<GameMode, AdaptiveProfile>;
   blueQuizStats: BlueQuizStats;
   dailyStats: DailyStats;
+  nemesisHistory: NemesisEntry[];
 }

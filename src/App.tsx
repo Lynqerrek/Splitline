@@ -31,10 +31,12 @@ import {
 } from './game/engine';
 import { RunRecorder, SavedRecording } from './game/recorder';
 import {
+  computeNemesisBreakdown,
   getActiveDailyStreak,
   loadSavedStats,
   recordBlueQuizAnswer,
   recordDailyRun,
+  recordNemesisDeath,
   recordRun,
   saveStats,
 } from './game/storage';
@@ -411,12 +413,13 @@ export default function App() {
               zonesHit: summary.zonesHit,
               keysHit: summary.keysHit,
             });
+            const withNemesis = recordNemesisDeath(stats, summary.killedBy, summary.failReason);
             setLastDailyOutcome({
               medal,
               isNewBest: isNewDailyBest,
               newlyCompleted,
             });
-            setSavedStats(stats);
+            setSavedStats(withNemesis);
             lastRunLabelRef.current = `daily-${summary.dailyDateKey}`;
             return;
           }
@@ -447,8 +450,9 @@ export default function App() {
             },
             nextAdaptive,
           );
-          setSavedStats(stats);
-          engine.setBestScores(stats.bestScores);
+          const withNemesis = recordNemesisDeath(stats, summary.killedBy, summary.failReason);
+          setSavedStats(withNemesis);
+          engine.setBestScores(withNemesis.bestScores);
           if (nextAdaptive) {
             engine.setAdaptiveProfile(nextAdaptive);
           }
@@ -870,6 +874,11 @@ export default function App() {
     () => savedStats.recentRuns.filter((r) => r.mode === hud.mode && !r.dailyDateKey).slice(0, 4),
     [savedStats.recentRuns, hud.mode],
   );
+  const nemesisBreakdown = useMemo(
+    () => computeNemesisBreakdown(savedStats.nemesisHistory),
+    [savedStats.nemesisHistory],
+  );
+  const topNemesis = nemesisBreakdown.items[0] ?? null;
   const drillAccuracy =
     drillStats.answered > 0 ? Math.round((drillStats.correct / drillStats.answered) * 100) : null;
   const drillAvgMs =
@@ -1504,6 +1513,22 @@ export default function App() {
                   </p>
                 )}
 
+                {topNemesis && (
+                  <p className="mt-2.5 pt-2.5 border-t border-[#E6E6E2] font-mono text-[11px] text-[#6B6B68] tabular-nums flex items-center justify-center gap-1.5">
+                    <span>Nemesis</span>
+                    {topNemesis.archetype ? (
+                      <ArchetypeGlyph archetype={topNemesis.archetype} size={13} />
+                    ) : null}
+                    <strong className="font-semibold text-[#111111]">{topNemesis.label}</strong>
+                    <span>
+                      {topNemesis.count}/{nemesisBreakdown.total} · {topNemesis.percent}%
+                    </span>
+                    {topNemesis.isCurrent && (
+                      <span className="text-[#DC2626] font-semibold">· this run</span>
+                    )}
+                  </p>
+                )}
+
                 {showBlueQuiz && (
                   <div className="mt-3.5 bg-[#F7F7F5] border border-[#E6E6E2] px-3 py-2.5 text-left">
                     {quizResult === null ? (
@@ -1792,6 +1817,67 @@ export default function App() {
                       Reset level
                     </button>
                   )}
+                </div>
+              </section>
+            )}
+
+            {/* Threat Nemesis breakdown (current run + previous 10 runs) */}
+            {nemesisBreakdown.total > 0 && (
+              <section className="mt-3 pt-3 border-t border-[#DCDCD7]">
+                <div className="flex items-baseline justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-sans font-medium text-[#555552]">
+                    Threat nemesis
+                  </span>
+                  <span className="text-[10.5px] font-mono text-[#6B6B68] tabular-nums">
+                    {nemesisBreakdown.total >= 11
+                      ? 'Last 10 + current (11)'
+                      : `${nemesisBreakdown.total} ${nemesisBreakdown.total === 1 ? 'run' : 'runs'} tracked`}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-5 gap-y-2.5">
+                  {nemesisBreakdown.items.slice(0, 4).map((item, idx) => (
+                    <div key={item.causeKey} className="min-w-0">
+                      <div className="flex items-center justify-between gap-1.5 text-[11px] font-mono tabular-nums">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {item.archetype ? (
+                            <ArchetypeGlyph archetype={item.archetype} size={14} />
+                          ) : (
+                            <span
+                              className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[#111111] text-[8px] font-semibold leading-none text-[#111111]"
+                              aria-hidden="true"
+                            >
+                              {item.causeKey === 'wrong_key' || item.causeKey === 'missed_key'
+                                ? 'K'
+                                : item.causeKey === 'missed_orb'
+                                  ? 'O'
+                                  : 'Z'}
+                            </span>
+                          )}
+                          <span
+                            className={`font-sans truncate ${
+                              idx === 0 ? 'font-semibold text-[#111111]' : 'text-[#3F3F46]'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                          {item.isCurrent && (
+                            <span className="text-[9px] font-semibold text-[#DC2626] shrink-0">
+                              NOW
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[#6B6B68] shrink-0">
+                          {item.count} · {item.percent}%
+                        </span>
+                      </div>
+                      <div className="mt-1 h-[3px] w-full bg-[#E6E6E2] overflow-hidden">
+                        <div
+                          className={idx === 0 ? 'h-full bg-[#DC2626]' : 'h-full bg-[#111111]'}
+                          style={{ width: `${Math.max(6, item.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </section>
             )}

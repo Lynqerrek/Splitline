@@ -1,16 +1,20 @@
 import { DEFAULT_ADAPTIVE_PROFILE } from './adaptive';
 import { DailyMedal, getLocalDateKey, getPreviousDateKey } from './daily';
+import { ARCHETYPE_META } from './difficulty';
 import {
   AdaptiveProfile,
+  BallArchetype,
   BlueQuizStats,
   DailyRecord,
   DailyStats,
   GameMode,
+  NemesisEntry,
   RunRecord,
   SavedStats,
 } from './types';
 
 const STORAGE_KEY = 'mousedash_iq_stats_v1';
+export const NEMESIS_WINDOW_SIZE = 11; // current run + last 10 runs
 
 const MEDAL_RANK: Record<DailyMedal, number> = {
   none: 0,
@@ -65,6 +69,7 @@ function getDefaultStats(): SavedStats {
       bestStreak: 0,
     },
     dailyStats: freshDailyStats(),
+    nemesisHistory: [],
   };
 }
 
@@ -105,6 +110,41 @@ function sanitizeBlueQuizStats(raw: unknown): BlueQuizStats {
     streak: Math.max(0, Number(s.streak) || 0),
     bestStreak: Math.max(0, Number(s.bestStreak) || 0),
   };
+}
+
+const VALID_ARCHETYPES = new Set<string>([
+  'standard',
+  'bouncer',
+  'splitter',
+  'mine',
+  'seeker',
+  'weaver',
+  'sniper',
+  'charger',
+  'orbiter',
+  'shard',
+]);
+
+function sanitizeNemesisHistory(raw: unknown): NemesisEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NemesisEntry[] = [];
+  for (let i = 0; i < raw.length && out.length < NEMESIS_WINDOW_SIZE; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<NemesisEntry>;
+    if (typeof e.causeKey !== 'string' || typeof e.label !== 'string') continue;
+    const archetype =
+      typeof e.archetype === 'string' && VALID_ARCHETYPES.has(e.archetype)
+        ? (e.archetype as BallArchetype)
+        : undefined;
+    out.push({
+      causeKey: e.causeKey,
+      label: e.label,
+      archetype,
+      timestamp: Number(e.timestamp) || Date.now(),
+    });
+  }
+  return out;
 }
 
 function sanitizeDailyStats(raw: unknown): DailyStats {
@@ -218,6 +258,7 @@ export function loadSavedStats(): SavedStats {
       },
       blueQuizStats: sanitizeBlueQuizStats(parsed.blueQuizStats),
       dailyStats: sanitizeDailyStats(parsed.dailyStats),
+      nemesisHistory: sanitizeNemesisHistory(parsed.nemesisHistory),
     };
   } catch {
     return getDefaultStats();
@@ -271,6 +312,103 @@ export function recordRun(
 
   saveStats(next);
   return { stats: next, isNewBest };
+}
+
+export interface NemesisBreakdownItem {
+  causeKey: string;
+  label: string;
+  archetype?: BallArchetype;
+  count: number;
+  percent: number;
+  isCurrent: boolean;
+}
+
+export function resolveNemesisCause(
+  killedBy: BallArchetype | null,
+  failReason: string | null,
+): { causeKey: string; label: string; archetype?: BallArchetype } | null {
+  if (killedBy) {
+    return {
+      causeKey: killedBy,
+      label: killedBy === 'shard' ? 'Shard' : ARCHETYPE_META[killedBy].name,
+      archetype: killedBy,
+    };
+  }
+  if (!failReason) return null;
+  const lower = failReason.toLowerCase();
+  if (lower.includes('wrong key')) return { causeKey: 'wrong_key', label: 'Wrong Key' };
+  if (lower.includes('missed key')) return { causeKey: 'missed_key', label: 'Missed Key' };
+  if (lower.includes('blue orb')) return { causeKey: 'missed_orb', label: 'Missed Orb' };
+  if (lower.includes('zone')) return { causeKey: 'missed_zone', label: 'Missed Zone' };
+  return { causeKey: lower.replace(/[^a-z0-9]+/g, '_'), label: failReason };
+}
+
+export function recordNemesisDeath(
+  current: SavedStats,
+  killedBy: BallArchetype | null,
+  failReason: string | null,
+): SavedStats {
+  const cause = resolveNemesisCause(killedBy, failReason);
+  if (!cause) return current;
+  const entry: NemesisEntry = {
+    ...cause,
+    timestamp: Date.now(),
+  };
+  const next: SavedStats = {
+    ...current,
+    nemesisHistory: [entry, ...current.nemesisHistory].slice(0, NEMESIS_WINDOW_SIZE),
+  };
+  saveStats(next);
+  return next;
+}
+
+export function computeNemesisBreakdown(
+  history: NemesisEntry[],
+): { total: number; items: NemesisBreakdownItem[] } {
+  const windowEntries = history.slice(0, NEMESIS_WINDOW_SIZE);
+  const total = windowEntries.length;
+  if (total === 0) return { total: 0, items: [] };
+
+  const currentKey = windowEntries[0].causeKey;
+  const map = new Map<
+    string,
+    { causeKey: string; label: string; archetype?: BallArchetype; count: number; lastTs: number }
+  >();
+  for (let i = 0; i < windowEntries.length; i++) {
+    const e = windowEntries[i];
+    const existing = map.get(e.causeKey);
+    if (existing) {
+      existing.count += 1;
+      if (e.timestamp > existing.lastTs) existing.lastTs = e.timestamp;
+    } else {
+      map.set(e.causeKey, {
+        causeKey: e.causeKey,
+        label: e.label,
+        archetype: e.archetype,
+        count: 1,
+        lastTs: e.timestamp,
+      });
+    }
+  }
+
+  const items: NemesisBreakdownItem[] = Array.from(map.values())
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      const aCur = a.causeKey === currentKey ? 1 : 0;
+      const bCur = b.causeKey === currentKey ? 1 : 0;
+      if (bCur !== aCur) return bCur - aCur;
+      return b.lastTs - a.lastTs;
+    })
+    .map((entry) => ({
+      causeKey: entry.causeKey,
+      label: entry.label,
+      archetype: entry.archetype,
+      count: entry.count,
+      percent: Math.round((entry.count / total) * 100),
+      isCurrent: entry.causeKey === currentKey,
+    }));
+
+  return { total, items };
 }
 
 export function recordBlueQuizAnswer(current: SavedStats, diff: number): SavedStats {

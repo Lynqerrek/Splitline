@@ -292,6 +292,12 @@ export class MouseDashEngine {
   private deathKillerOriginY = 0;
   private isPreviewingDeath = false;
   private reducedMotion = false;
+  private skipPlayerSweep = true;
+  private hasSweptHitPoint = false;
+  private lastHitPlayerX = 0;
+  private lastHitPlayerY = 0;
+  private lastHitBallX = 0;
+  private lastHitBallY = 0;
 
   // Anti-camping tracker
   private anchorX = ARENA_WIDTH / 2;
@@ -837,6 +843,8 @@ export class MouseDashEngine {
     this.playerPrevY = startY;
     this.playerVx = 0;
     this.playerVy = 0;
+    this.skipPlayerSweep = true;
+    this.hasSweptHitPoint = false;
     this.anchorX = startX;
     this.anchorY = startY;
 
@@ -869,6 +877,7 @@ export class MouseDashEngine {
       this.state = 'PLAYING';
       this.lastFrameTime = performance.now();
       this.boundsDirty = true;
+      this.skipPlayerSweep = true;
       this.needsRender = true;
       this.pushHud(true);
     }
@@ -1006,9 +1015,22 @@ export class MouseDashEngine {
     }
     const lx = (clientX - this.rectLeft) * this.scaleX;
     const ly = (clientY - this.rectTop) * this.scaleY;
+    const clampedX = clamp(lx, PLAYER_RADIUS, ARENA_WIDTH - PLAYER_RADIUS);
+    const clampedY = clamp(ly, PLAYER_RADIUS, ARENA_HEIGHT - PLAYER_RADIUS);
+    // Only grant a re-entry sweep skip when actually crossing back in near an arena edge
+    if (!this.pointerInside) {
+      const nearEdge =
+        clampedX <= 48 ||
+        clampedX >= ARENA_WIDTH - 48 ||
+        clampedY <= 48 ||
+        clampedY >= ARENA_HEIGHT - 48;
+      if (nearEdge) {
+        this.skipPlayerSweep = true;
+      }
+    }
     this.pointerInside = true;
-    this.targetX = clamp(lx, PLAYER_RADIUS, ARENA_WIDTH - PLAYER_RADIUS);
-    this.targetY = clamp(ly, PLAYER_RADIUS, ARENA_HEIGHT - PLAYER_RADIUS);
+    this.targetX = clampedX;
+    this.targetY = clampedY;
   }
 
   public setPointerInside(inside: boolean) {
@@ -1773,20 +1795,65 @@ export class MouseDashEngine {
 
     this.resolveBallOverlaps();
 
+    const ppx = this.playerPrevX;
+    const ppy = this.playerPrevY;
+    const pmx = px - ppx;
+    const pmy = py - ppy;
+    const moveDistSq = pmx * pmx + pmy * pmy;
+    const doPlayerSweep = !this.skipPlayerSweep && moveDistSq > 1e-4;
+    this.skipPlayerSweep = false;
+    this.hasSweptHitPoint = false;
+
+    // Slight curve grace only on modest fast arcs (28–120px); zero extra mercy on huge teleports
+    const extraCurveGrace =
+      doPlayerSweep && moveDistSq > 28 * 28 && moveDistSq <= 120 * 120 ? 1.0 : 0;
+
+    let hitBall: InternalBall | null = null;
+    let earliestT = Infinity;
+    let bestHitPx = px;
+    let bestHitPy = py;
+    let bestHitBx = 0;
+    let bestHitBy = 0;
+
     const postCount = balls.length;
     for (let i = postCount - 1; i >= 0; i--) {
       const b = balls[i];
-      const hitRadius = PLAYER_RADIUS + b.radius - HIT_FORGIVENESS;
+      const hitRadius = PLAYER_RADIUS + b.radius - HIT_FORGIVENESS - extraCurveGrace;
       const hitRadiusSq = hitRadius * hitRadius;
-      const dSq = distSqPointToSegment(px, py, b.prevX, b.prevY, b.x, b.y);
+
+      let dSq: number;
+      let hitT = 1;
+      if (doPlayerSweep) {
+        // Exact relative-motion closest approach between player(prev->cur) and ball(prev->cur)
+        const bmx = b.x - b.prevX;
+        const bmy = b.y - b.prevY;
+        const rx = ppx - b.prevX;
+        const ry = ppy - b.prevY;
+        const rvx = pmx - bmx;
+        const rvy = pmy - bmy;
+        const rvLenSq = rvx * rvx + rvy * rvy;
+        const tRaw = rvLenSq > 1e-6 ? -(rx * rvx + ry * rvy) / rvLenSq : 0;
+        hitT = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
+        const cx = rx + rvx * hitT;
+        const cy = ry + rvy * hitT;
+        dSq = cx * cx + cy * cy;
+      } else {
+        dSq = distSqPointToSegment(px, py, b.prevX, b.prevY, b.x, b.y);
+      }
 
       if (dSq <= CROWD_RADIUS_SQ && b.hasEntered) {
         nearbyCount += 1;
       }
 
-      if (canCollide && dSq <= hitRadiusSq) {
-        this.crowdCount = nearbyCount;
-        return b;
+      if (canCollide && dSq <= hitRadiusSq && hitT < earliestT) {
+        earliestT = hitT;
+        hitBall = b;
+        if (doPlayerSweep) {
+          bestHitPx = ppx + pmx * hitT;
+          bestHitPy = ppy + pmy * hitT;
+          bestHitBx = b.prevX + (b.x - b.prevX) * hitT;
+          bestHitBy = b.prevY + (b.y - b.prevY) * hitT;
+        }
       }
 
       if (!b.grazed && b.hasEntered && canCollide) {
@@ -1799,6 +1866,16 @@ export class MouseDashEngine {
     }
 
     this.crowdCount = nearbyCount;
+    if (hitBall) {
+      if (doPlayerSweep) {
+        this.hasSweptHitPoint = true;
+        this.lastHitPlayerX = bestHitPx;
+        this.lastHitPlayerY = bestHitPy;
+        this.lastHitBallX = bestHitBx;
+        this.lastHitBallY = bestHitBy;
+      }
+      return hitBall;
+    }
     return null;
   }
 
@@ -1990,6 +2067,12 @@ export class MouseDashEngine {
     this.deathRecordFinalized = false;
 
     if (killer) {
+      if (this.hasSweptHitPoint) {
+        this.playerX = this.lastHitPlayerX;
+        this.playerY = this.lastHitPlayerY;
+        killer.x = this.lastHitBallX;
+        killer.y = this.lastHitBallY;
+      }
       const dx = killer.x - this.playerX;
       const dy = killer.y - this.playerY;
       const dist = Math.sqrt(dx * dx + dy * dy);
