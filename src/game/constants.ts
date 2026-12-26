@@ -166,6 +166,118 @@ export const DEATH_STYLE_LABELS: Record<DeathStyle, string> = {
   spirit_beam: 'KI OVERDRIVE',
 };
 
+export type OrbDeathAnim =
+  | 'bisect_slice'
+  | 'glass_shatter'
+  | 'void_implode'
+  | 'pixel_dissolve'
+  | 'chromatic_glitch'
+  | 'ink_splatter'
+  | 'petal_scatter'
+  | 'plasma_pop'
+  | 'solar_eclipse'
+  | 'origami_fold'
+  | 'quantum_bloom'
+  | 'supernova_ring'
+  | 'chain_snap'
+  | 'vapor_evap'
+  | 'chrono_rewind'
+  | 'prism_split'
+  | 'magnetic_rip'
+  | 'crystal_freeze'
+  | 'black_hole'
+  | 'meteor_impact'
+  | 'portal_warp'
+  | 'rune_seal'
+  | 'liquid_melt'
+  | 'sound_wave';
+
+export const ORB_DEATH_ANIMS: readonly OrbDeathAnim[] = [
+  'bisect_slice',
+  'glass_shatter',
+  'void_implode',
+  'pixel_dissolve',
+  'chromatic_glitch',
+  'ink_splatter',
+  'petal_scatter',
+  'plasma_pop',
+  'solar_eclipse',
+  'origami_fold',
+  'quantum_bloom',
+  'supernova_ring',
+  'chain_snap',
+  'vapor_evap',
+  'chrono_rewind',
+  'prism_split',
+  'magnetic_rip',
+  'crystal_freeze',
+  'black_hole',
+  'meteor_impact',
+  'portal_warp',
+  'rune_seal',
+  'liquid_melt',
+  'sound_wave',
+];
+
+export const ORB_DEATH_LABELS: Record<OrbDeathAnim, string> = {
+  bisect_slice: 'SLICE',
+  glass_shatter: 'SHATTER',
+  void_implode: 'IMPLODE',
+  pixel_dissolve: 'PIXELS',
+  chromatic_glitch: 'GLITCH',
+  ink_splatter: 'SPLAT',
+  petal_scatter: 'PETALS',
+  plasma_pop: 'OVERLOAD',
+  solar_eclipse: 'ECLIPSE',
+  origami_fold: 'ORIGAMI',
+  quantum_bloom: 'BLOOM',
+  supernova_ring: 'NOVA',
+  chain_snap: 'CHAINS',
+  vapor_evap: 'VAPOR',
+  chrono_rewind: 'REWIND',
+  prism_split: 'PRISM',
+  magnetic_rip: 'MAGNET',
+  crystal_freeze: 'FREEZE',
+  black_hole: 'SINGULAR',
+  meteor_impact: 'METEOR',
+  portal_warp: 'PORTAL',
+  rune_seal: 'SEAL',
+  liquid_melt: 'MELT',
+  sound_wave: 'SONIC',
+};
+
+export type DeathFrame =
+  | 'manga_focus'
+  | 'vhs_crt'
+  | 'cyber_hud'
+  | 'gilded_cinema'
+  | 'prism_neon'
+  | 'shatter_glass'
+  | 'lightning_cage'
+  | 'sakura_ink';
+
+export const DEATH_FRAMES: readonly DeathFrame[] = [
+  'manga_focus',
+  'vhs_crt',
+  'cyber_hud',
+  'gilded_cinema',
+  'prism_neon',
+  'shatter_glass',
+  'lightning_cage',
+  'sakura_ink',
+];
+
+export const DEATH_FRAME_LABELS: Record<DeathFrame, string> = {
+  manga_focus: 'MANGA',
+  vhs_crt: 'VHS',
+  cyber_hud: 'HUD',
+  gilded_cinema: 'NOIR',
+  prism_neon: 'PRISM',
+  shatter_glass: 'CRACK',
+  lightning_cage: 'VOLT',
+  sakura_ink: 'BRUSH',
+};
+
 export const ARRAKIS_PALETTE: DeathPalette = {
   id: 'arrakis',
   label: 'Arrakis Dusk',

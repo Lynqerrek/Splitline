@@ -24,10 +24,16 @@ import { ARCHETYPE_META } from './game/difficulty';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  DEATH_FRAME_LABELS,
+  DEATH_FRAMES,
   DEATH_STYLE_LABELS,
   DEATH_STYLES,
+  DeathFrame,
   DeathStyle,
   MouseDashEngine,
+  ORB_DEATH_ANIMS,
+  ORB_DEATH_LABELS,
+  OrbDeathAnim,
 } from './game/engine';
 import { RunRecorder, SavedRecording } from './game/recorder';
 import {
@@ -227,6 +233,10 @@ export default function App() {
   const [showGuide, setShowGuide] = useState(false);
   const [showDaily, setShowDaily] = useState(false);
   const [deathArchiveIndex, setDeathArchiveIndex] = useState<number | null>(null);
+  const [orbArchiveIndex, setOrbArchiveIndex] = useState<number>(0);
+  const [orbLabIndex, setOrbLabIndex] = useState<number | null>(null);
+  const [frameArchiveIndex, setFrameArchiveIndex] = useState<number>(0);
+  const [frameLabIndex, setFrameLabIndex] = useState<number | null>(null);
   const [dailyDateKey] = useState<string>(() => getLocalDateKey());
   const dailyChallenge = useMemo<DailyChallenge>(
     () => buildDailyChallenge(dailyDateKey),
@@ -539,6 +549,8 @@ export default function App() {
 
   const handleReturnTitle = useCallback(() => {
     setDeathArchiveIndex(null);
+    setOrbLabIndex(null);
+    setFrameLabIndex(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
@@ -548,17 +560,109 @@ export default function App() {
     engineRef.current?.returnToTitle();
   }, []);
 
-  const handleOpenArchiveIndex = useCallback((idx: number) => {
-    soundEngine.unlock();
-    const wrapped = ((idx % DEATH_STYLES.length) + DEATH_STYLES.length) % DEATH_STYLES.length;
-    setDeathArchiveIndex(wrapped);
-    setShowGuide(false);
-    setShowDaily(false);
-    recorderRef.current?.abort();
-    const style: DeathStyle = DEATH_STYLES[wrapped];
-    engineRef.current?.previewDeathStyle(style);
-    canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const handleOpenOrbLab = useCallback(
+    (orbIdx?: number) => {
+      const target = orbIdx ?? orbLabIndex ?? orbArchiveIndex;
+      const wrapped =
+        ((target % ORB_DEATH_ANIMS.length) + ORB_DEATH_ANIMS.length) % ORB_DEATH_ANIMS.length;
+      setDeathArchiveIndex(null);
+      setFrameLabIndex(null);
+      setOrbLabIndex(wrapped);
+      setOrbArchiveIndex(wrapped);
+      setShowGuide(false);
+      setShowDaily(false);
+      recorderRef.current?.abort();
+      engineRef.current?.previewOrbDeath(ORB_DEATH_ANIMS[wrapped]);
+      canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    [orbLabIndex, orbArchiveIndex],
+  );
+
+  const handleStepOrbLab = useCallback(
+    (delta: number) => {
+      if (orbLabIndex === null) return;
+      handleOpenOrbLab(orbLabIndex + delta);
+    },
+    [orbLabIndex, handleOpenOrbLab],
+  );
+
+  const handleExitOrbLab = useCallback(() => {
+    setOrbLabIndex(null);
+    engineRef.current?.returnToTitle();
   }, []);
+
+  const handleOpenFrameLab = useCallback(
+    (frameIdx?: number) => {
+      const target = frameIdx ?? frameLabIndex ?? frameArchiveIndex;
+      const wrapped =
+        ((target % DEATH_FRAMES.length) + DEATH_FRAMES.length) % DEATH_FRAMES.length;
+      setDeathArchiveIndex(null);
+      setOrbLabIndex(null);
+      setFrameLabIndex(wrapped);
+      setFrameArchiveIndex(wrapped);
+      setShowGuide(false);
+      setShowDaily(false);
+      recorderRef.current?.abort();
+      engineRef.current?.previewDeathFrame(DEATH_FRAMES[wrapped]);
+      canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    [frameLabIndex, frameArchiveIndex],
+  );
+
+  const handleStepFrameLab = useCallback(
+    (delta: number) => {
+      if (frameLabIndex === null) return;
+      handleOpenFrameLab(frameLabIndex + delta);
+    },
+    [frameLabIndex, handleOpenFrameLab],
+  );
+
+  const handleExitFrameLab = useCallback(() => {
+    setFrameLabIndex(null);
+    engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleOpenArchiveIndex = useCallback(
+    (idx: number, orbIdx?: number, frameIdx?: number) => {
+      soundEngine.unlock();
+      const wrapped = ((idx % DEATH_STYLES.length) + DEATH_STYLES.length) % DEATH_STYLES.length;
+      const targetOrbIdx = orbIdx ?? orbArchiveIndex;
+      const wrappedOrb =
+        ((targetOrbIdx % ORB_DEATH_ANIMS.length) + ORB_DEATH_ANIMS.length) %
+        ORB_DEATH_ANIMS.length;
+      const targetFrameIdx = frameIdx ?? frameArchiveIndex;
+      const wrappedFrame =
+        ((targetFrameIdx % DEATH_FRAMES.length) + DEATH_FRAMES.length) % DEATH_FRAMES.length;
+      setOrbLabIndex(null);
+      setFrameLabIndex(null);
+      setDeathArchiveIndex(wrapped);
+      setOrbArchiveIndex(wrappedOrb);
+      setFrameArchiveIndex(wrappedFrame);
+      setShowGuide(false);
+      setShowDaily(false);
+      recorderRef.current?.abort();
+      const style: DeathStyle = DEATH_STYLES[wrapped];
+      const orbAnim: OrbDeathAnim = ORB_DEATH_ANIMS[wrappedOrb];
+      const frame: DeathFrame = DEATH_FRAMES[wrappedFrame];
+      engineRef.current?.previewDeathStyle(style, orbAnim, frame);
+      canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    [orbArchiveIndex, frameArchiveIndex],
+  );
+
+  const handleSelectOrbArchive = useCallback(
+    (orbIdx: number) => {
+      handleOpenArchiveIndex(deathArchiveIndex ?? 0, orbIdx, frameArchiveIndex);
+    },
+    [deathArchiveIndex, frameArchiveIndex, handleOpenArchiveIndex],
+  );
+
+  const handleSelectFrameArchive = useCallback(
+    (frameIdx: number) => {
+      handleOpenArchiveIndex(deathArchiveIndex ?? 0, orbArchiveIndex, frameIdx);
+    },
+    [deathArchiveIndex, orbArchiveIndex, handleOpenArchiveIndex],
+  );
 
   const handleStepArchive = useCallback(
     (delta: number) => {
@@ -568,10 +672,18 @@ export default function App() {
     [deathArchiveIndex, handleOpenArchiveIndex],
   );
 
+  const handleStepOrbArchive = useCallback(
+    (delta: number) => {
+      if (deathArchiveIndex === null) return;
+      handleOpenArchiveIndex(deathArchiveIndex, orbArchiveIndex + delta, frameArchiveIndex);
+    },
+    [deathArchiveIndex, orbArchiveIndex, frameArchiveIndex, handleOpenArchiveIndex],
+  );
+
   const handleReplayArchive = useCallback(() => {
     if (deathArchiveIndex === null) return;
-    handleOpenArchiveIndex(deathArchiveIndex);
-  }, [deathArchiveIndex, handleOpenArchiveIndex]);
+    handleOpenArchiveIndex(deathArchiveIndex, orbArchiveIndex, frameArchiveIndex);
+  }, [deathArchiveIndex, orbArchiveIndex, frameArchiveIndex, handleOpenArchiveIndex]);
 
   const handleExitArchive = useCallback(() => {
     setDeathArchiveIndex(null);
@@ -713,11 +825,70 @@ export default function App() {
         return;
       }
 
+      if (frameLabIndex !== null) {
+        if (key === 'arrowleft' || key === 'a' || key === 'arrowup' || key === 'w') {
+          e.preventDefault();
+          handleStepFrameLab(-1);
+        } else if (key === 'arrowright' || key === 'd' || key === 'arrowdown' || key === 's') {
+          e.preventDefault();
+          handleStepFrameLab(1);
+        } else if (key >= '1' && key <= '8') {
+          handleOpenFrameLab(Number(key) - 1);
+        } else if (key === 'b') {
+          engineRef.current?.toggleFrameLabBg();
+        } else if (e.code === 'Space' || key === 'enter' || key === 'r') {
+          e.preventDefault();
+          handleOpenFrameLab(frameLabIndex);
+        } else if (key === 'escape' || key === 'l') {
+          handleExitFrameLab();
+        } else if (key === 'o') {
+          handleOpenOrbLab(orbArchiveIndex);
+        }
+        return;
+      }
+
+      if (orbLabIndex !== null) {
+        const step = e.shiftKey ? 5 : 1;
+        if (key === 'arrowleft' || key === 'a' || key === 'arrowup' || key === 'w') {
+          e.preventDefault();
+          handleStepOrbLab(-step);
+        } else if (key === 'arrowright' || key === 'd' || key === 'arrowdown' || key === 's') {
+          e.preventDefault();
+          handleStepOrbLab(step);
+        } else if (key >= '1' && key <= '9') {
+          handleOpenOrbLab(Number(key) - 1);
+        } else if (key === '0') {
+          handleOpenOrbLab(9);
+        } else if (key === '-') {
+          handleOpenOrbLab(10);
+        } else if (key === 'b') {
+          engineRef.current?.toggleOrbLabBg();
+        } else if (e.code === 'Space' || key === 'enter' || key === 'r') {
+          e.preventDefault();
+          handleOpenOrbLab(orbLabIndex);
+        } else if (key === 'escape' || key === 'o') {
+          handleExitOrbLab();
+        } else if (key === 'l') {
+          handleOpenFrameLab(frameArchiveIndex);
+        }
+        return;
+      }
+
       if (deathArchiveIndex !== null) {
         if (key === 'arrowleft' || key === 'a') {
           handleStepArchive(-1);
         } else if (key === 'arrowright' || key === 'd') {
           handleStepArchive(1);
+        } else if (key === 'arrowup' || key === 'w') {
+          e.preventDefault();
+          handleStepOrbArchive(-1);
+        } else if (key === 'arrowdown' || key === 's') {
+          e.preventDefault();
+          handleStepOrbArchive(1);
+        } else if (key === 'o') {
+          handleOpenOrbLab(orbArchiveIndex);
+        } else if (key === 'l') {
+          handleOpenFrameLab(frameArchiveIndex);
         } else if (e.code === 'Space' || key === 'enter' || key === 'r') {
           handleReplayArchive();
         } else if (key === 'escape') {
@@ -792,6 +963,10 @@ export default function App() {
             return;
           }
           handleStart();
+        } else if (key === 'o' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          handleOpenOrbLab(orbArchiveIndex);
+        } else if (key === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          handleOpenFrameLab(frameArchiveIndex);
         } else if (key === 'escape') {
           if (isFullscreen && !document.fullscreenElement) {
             setIsFullscreen(false);
@@ -806,6 +981,10 @@ export default function App() {
         if (showDaily || showGuide) return;
         if (e.code === 'Space' || key === 'enter') {
           handleStart();
+        } else if (key === 'o' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          handleOpenOrbLab(orbArchiveIndex);
+        } else if (key === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          handleOpenFrameLab(frameArchiveIndex);
         } else if (key === 'escape' && isFullscreen && !document.fullscreenElement) {
           setIsFullscreen(false);
         }
@@ -814,7 +993,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.state, hud.deathMomentActive, isFullscreen, showGuide, showDaily, deathArchiveIndex, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit, handleStepArchive, handleReplayArchive, handleExitArchive]);
+  }, [hud.state, hud.deathMomentActive, isFullscreen, showGuide, showDaily, deathArchiveIndex, orbLabIndex, orbArchiveIndex, frameLabIndex, frameArchiveIndex, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit, handleStepArchive, handleStepOrbArchive, handleReplayArchive, handleExitArchive, handleOpenOrbLab, handleStepOrbLab, handleExitOrbLab, handleOpenFrameLab, handleStepFrameLab, handleExitFrameLab]);
 
   // Track pointer globally during active play
   useEffect(() => {
@@ -1379,7 +1558,7 @@ export default function App() {
           )}
 
           {/* GAME OVER overlay (waits for the player to advance out of the cosmic death finale) */}
-          {hud.state === 'GAME_OVER' && !hud.deathMomentActive && (
+          {hud.state === 'GAME_OVER' && !hud.deathMomentActive && orbLabIndex === null && frameLabIndex === null && deathArchiveIndex === null && (
             <div className="absolute inset-0 flex items-center justify-center bg-white/82 backdrop-blur-[1.5px] p-4 sm:p-6">
               <div className="w-full max-w-[368px] bg-white border border-[#111111] p-5 text-center shadow-[0_12px_36px_rgba(17,17,17,0.08)]">
                 <p className="font-mono text-xs text-[#DC2626] font-medium">
@@ -1665,7 +1844,9 @@ export default function App() {
                   {DEATH_STYLE_LABELS[DEATH_STYLES[deathArchiveIndex]]}
                 </span>
                 <span className="font-mono text-[11px] text-[#6B6B68] tabular-nums">
-                  {deathArchiveIndex + 1} / {DEATH_STYLES.length}
+                  {deathArchiveIndex + 1} / {DEATH_STYLES.length} ·{' '}
+                  {ORB_DEATH_LABELS[ORB_DEATH_ANIMS[orbArchiveIndex]]} ·{' '}
+                  {DEATH_FRAME_LABELS[DEATH_FRAMES[frameArchiveIndex]]}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -1686,6 +1867,20 @@ export default function App() {
                 >
                   <RotateCcw size={12} />
                   <span>Replay</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenOrbLab(orbArchiveIndex)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white text-[#111111] border border-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer"
+                >
+                  <span>Orb lab (O)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenFrameLab(frameArchiveIndex)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white text-[#111111] border border-[#111111] rounded hover:bg-[#F2F2F0] transition-colors cursor-pointer"
+                >
+                  <span>Frame lab (L)</span>
                 </button>
                 <button
                   type="button"
@@ -1721,6 +1916,50 @@ export default function App() {
                     }`}
                   >
                     {DEATH_STYLE_LABELS[style]}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2.5 pt-2.5 border-t border-[#E6E6E2] flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B6B68] mr-1">
+                Orb death
+              </span>
+              {ORB_DEATH_ANIMS.map((orbAnim, idx) => {
+                const active = idx === orbArchiveIndex;
+                return (
+                  <button
+                    key={orbAnim}
+                    type="button"
+                    onClick={() => handleSelectOrbArchive(idx)}
+                    className={`px-2 py-1 font-mono text-[10.5px] rounded border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-[#F7F7F5] text-[#555552] border-[#DCDCD7] hover:border-[#111111] hover:text-[#111111]'
+                    }`}
+                  >
+                    {ORB_DEATH_LABELS[orbAnim]}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2.5 pt-2.5 border-t border-[#E6E6E2] flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B6B68] mr-1">
+                Death frame
+              </span>
+              {DEATH_FRAMES.map((frame, idx) => {
+                const active = idx === frameArchiveIndex;
+                return (
+                  <button
+                    key={frame}
+                    type="button"
+                    onClick={() => handleSelectFrameArchive(idx)}
+                    className={`px-2 py-1 font-mono text-[10.5px] rounded border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-[#F7F7F5] text-[#555552] border-[#DCDCD7] hover:border-[#111111] hover:text-[#111111]'
+                    }`}
+                  >
+                    {DEATH_FRAME_LABELS[frame]}
                   </button>
                 );
               })}
@@ -1882,8 +2121,26 @@ export default function App() {
               </section>
             )}
 
-            {/* Subtle hidden easter egg button tucked quietly at the bottom */}
-            <div className="mt-6 flex justify-end">
+            {/* Subtle hidden easter egg buttons tucked quietly at the bottom */}
+            <div className="mt-6 flex justify-end items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleOpenFrameLab(frameArchiveIndex)}
+                aria-label="Open death frame lab"
+                title="Press L anytime for Frame Lab"
+                className="px-2 py-1 font-mono text-[10px] tracking-widest text-[#111111] opacity-[0.22] hover:opacity-80 focus-visible:opacity-100 transition-opacity cursor-pointer select-none"
+              >
+                □ L
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenOrbLab(orbArchiveIndex)}
+                aria-label="Open orb death lab"
+                title="Press O anytime for Orb Lab"
+                className="px-2 py-1 font-mono text-[10px] tracking-widest text-[#111111] opacity-[0.22] hover:opacity-80 focus-visible:opacity-100 transition-opacity cursor-pointer select-none"
+              >
+                ○ O
+              </button>
               <button
                 type="button"
                 onClick={() => handleOpenArchiveIndex(deathArchiveIndex ?? 0)}

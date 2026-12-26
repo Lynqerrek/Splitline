@@ -15,6 +15,9 @@ import {
   DEATH_BEAT_NEGATIVE,
   DEATH_BEAT_WHITE,
   DEATH_CONTINUE_REVEAL,
+  DEATH_FRAME_LABELS,
+  DEATH_FRAMES,
+  DeathFrame,
   DEATH_PALETTES,
   DEATH_STYLE_LABELS,
   DEATH_STYLES,
@@ -27,6 +30,9 @@ import {
   FONT_DEATH_TITLE,
   FONT_SCORE,
   KI_PALETTE,
+  ORB_DEATH_ANIMS,
+  ORB_DEATH_LABELS,
+  OrbDeathAnim,
   PLAYER_RADIUS,
   SHRINE_PALETTE,
   TITAN_PALETTE,
@@ -222,6 +228,22 @@ interface DeathTwinkle {
   gold: boolean;
 }
 
+interface OrbDeathPiece {
+  angle: number;
+  speed: number;
+  drag: number;
+  size: number;
+  aspect: number;
+  rot: number;
+  rotSpeed: number;
+  delay: number;
+  gx: number;
+  gy: number;
+  swirl: number;
+  tone: number;
+  verts: { x: number; y: number }[];
+}
+
 export interface DeathRenderContext {
   t: number;
   ix: number;
@@ -272,10 +294,16 @@ function makeOffscreen(w: number, h: number): HTMLCanvasElement {
 export class DeathRenderer {
   private sprites: SpriteCache;
   private style: DeathStyle = 'supernova_rift';
+  private orbAnim: OrbDeathAnim = 'bisect_slice';
+  private frame: DeathFrame = 'manga_focus';
   private palette: DeathPalette = DEATH_PALETTES[0];
   private styleBag: DeathStyle[] = [];
+  private orbAnimBag: OrbDeathAnim[] = [];
+  private frameBag: DeathFrame[] = [];
   private paletteBag: DeathPalette[] = [];
   private lastStyle: DeathStyle | null = null;
+  private lastOrbAnim: OrbDeathAnim | null = null;
+  private lastFrame: DeathFrame | null = null;
   private lastPaletteId: string | null = null;
   private ambientStars: AmbientStar[] = [];
 
@@ -296,10 +324,13 @@ export class DeathRenderer {
   private shrineSlashes: DeathShrineSlash[] = [];
   private sparkRibbons: DeathSparkRibbon[] = [];
   private twinkles: DeathTwinkle[] = [];
+  private orbPieces: OrbDeathPiece[] = [];
 
   // Cached static layer canvas per death finale (rebuilt ONLY once in build())
   private staticBackdrop: HTMLCanvasElement | null = null;
   private pixelCanvas: HTMLCanvasElement | null = null;
+  private orbFxCanvas: HTMLCanvasElement | null = null;
+  private orbPixCanvas: HTMLCanvasElement | null = null;
   private cachedStyleKey = '';
   // Cached reusable gradients tied to active palette / impact position
   private vignetteActiveGrad: CanvasGradient | null = null;
@@ -314,6 +345,8 @@ export class DeathRenderer {
     if (typeof document !== 'undefined') {
       this.staticBackdrop = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
       this.pixelCanvas = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
+      this.orbFxCanvas = makeOffscreen(300, 300);
+      this.orbPixCanvas = makeOffscreen(300, 300);
     }
   }
 
@@ -323,6 +356,10 @@ export class DeathRenderer {
 
   public getStyle(): DeathStyle {
     return this.style;
+  }
+
+  public getOrbAnim(): OrbDeathAnim {
+    return this.orbAnim;
   }
 
   private createAmbientStars(): AmbientStar[] {
@@ -363,6 +400,27 @@ export class DeathRenderer {
     return chosen;
   }
 
+  private pickNextOrbAnim(): OrbDeathAnim {
+    if (this.orbAnimBag.length === 0) {
+      this.orbAnimBag = [...ORB_DEATH_ANIMS];
+      for (let i = this.orbAnimBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = this.orbAnimBag[i];
+        this.orbAnimBag[i] = this.orbAnimBag[j];
+        this.orbAnimBag[j] = tmp;
+      }
+      if (this.lastOrbAnim && this.orbAnimBag[0] === this.lastOrbAnim) {
+        const swapIdx = 1 + Math.floor(Math.random() * (this.orbAnimBag.length - 1));
+        const tmp = this.orbAnimBag[0];
+        this.orbAnimBag[0] = this.orbAnimBag[swapIdx];
+        this.orbAnimBag[swapIdx] = tmp;
+      }
+    }
+    const chosen = this.orbAnimBag.shift()!;
+    this.lastOrbAnim = chosen;
+    return chosen;
+  }
+
   private pickNextPalette(): DeathPalette {
     if (this.paletteBag.length === 0) {
       this.paletteBag = [...DEATH_PALETTES];
@@ -384,14 +442,43 @@ export class DeathRenderer {
     return chosen;
   }
 
+  private pickNextFrame(): DeathFrame {
+    if (this.frameBag.length === 0) {
+      this.frameBag = [...DEATH_FRAMES];
+      for (let i = this.frameBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = this.frameBag[i];
+        this.frameBag[i] = this.frameBag[j];
+        this.frameBag[j] = tmp;
+      }
+      if (this.lastFrame && this.frameBag[0] === this.lastFrame) {
+        const swapIdx = 1 + Math.floor(Math.random() * (this.frameBag.length - 1));
+        const tmp = this.frameBag[0];
+        this.frameBag[0] = this.frameBag[swapIdx];
+        this.frameBag[swapIdx] = tmp;
+      }
+    }
+    const chosen = this.frameBag.shift()!;
+    this.lastFrame = chosen;
+    return chosen;
+  }
+
+  public getFrame(): DeathFrame {
+    return this.frame;
+  }
+
   public build(
     ix: number,
     iy: number,
     slashAng: number,
     elapsed: number,
     overrideStyle?: DeathStyle,
+    overrideOrbAnim?: OrbDeathAnim,
+    overrideFrame?: DeathFrame,
   ): void {
     this.style = overrideStyle ?? this.pickNextStyle();
+    this.orbAnim = overrideOrbAnim ?? this.pickNextOrbAnim();
+    this.frame = overrideFrame ?? this.pickNextFrame();
     this.palette =
       this.style === 'shai_hulud'
         ? ARRAKIS_PALETTE
@@ -798,6 +885,35 @@ export class DeathRenderer {
       });
     }
     this.twinkles = twinkles;
+
+    // 17. Deterministic pieces for the 11 player-orb death animations
+    const orbPieces: OrbDeathPiece[] = [];
+    for (let i = 0; i < 48; i++) {
+      const baseAngle = (i / 48) * TWO_PI + (rng() - 0.5) * 0.34;
+      const vCount = 3 + ((rng() * 3) | 0);
+      const verts: { x: number; y: number }[] = [];
+      for (let v = 0; v < vCount; v++) {
+        const va = (v / vCount) * TWO_PI + (rng() - 0.5) * 0.52;
+        const vr = 0.5 + rng() * 0.8;
+        verts.push({ x: Math.cos(va) * vr, y: Math.sin(va) * vr });
+      }
+      orbPieces.push({
+        angle: baseAngle,
+        speed: 55 + rng() * 195,
+        drag: 1.9 + rng() * 2.8,
+        size: 2.2 + rng() * 5.4,
+        aspect: 0.42 + rng() * 0.95,
+        rot: rng() * TWO_PI,
+        rotSpeed: (rng() - 0.5) * 16,
+        delay: rng() * 0.22,
+        gx: (rng() - 0.5) * 2,
+        gy: (rng() - 0.5) * 2,
+        swirl: (rng() < 0.5 ? -1 : 1) * (0.7 + rng() * 1.5),
+        tone: (rng() * 4) | 0,
+        verts,
+      });
+    }
+    this.orbPieces = orbPieces;
 
     // Invalidate static backdrop & cached gradients so they bake once on first render
     this.cachedStyleKey = '';
@@ -2941,7 +3057,11 @@ export class DeathRenderer {
       ctx.restore();
     }
 
-    d.renderPlayer(ctx);
+    if (d.deathMomentActive && !reducedMotion && t >= DEATH_BEAT_NEGATIVE) {
+      this.renderOrbWithFx(ctx, d, t - DEATH_BEAT_NEGATIVE, false);
+    } else {
+      d.renderPlayer(ctx);
+    }
 
     if (d.deathCause === 'ball' && killerBall) {
       const ringPulse = reducedMotion ? 0 : Math.sin(t * 2.8) * 1.8;
@@ -2981,6 +3101,2605 @@ export class DeathRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, bx + tw / 2 + 1.5, labelY + 0.5);
+    }
+  }
+
+  public renderOrbLab(
+    ctx: CanvasRenderingContext2D,
+    d: DeathRenderContext,
+    age: number,
+    darkBg = false,
+  ) {
+    const cx = ARENA_WIDTH * 0.5;
+    const cy = ARENA_HEIGHT * 0.5;
+    const animIdx = Math.max(0, ORB_DEATH_ANIMS.indexOf(this.orbAnim));
+    const accent = this.getLightAccent(this.orbAnim);
+    const onLight = !darkBg;
+    const fg = onLight ? '#0A0D17' : '#F8FAFC';
+    const subFg = onLight ? 'rgba(17, 17, 17, 0.52)' : 'rgba(248, 250, 252, 0.58)';
+    const gridCol = onLight ? 'rgba(17, 17, 17, 0.045)' : 'rgba(255, 255, 255, 0.05)';
+    const guideCol = onLight ? 'rgba(17, 17, 17, 0.09)' : 'rgba(255, 255, 255, 0.12)';
+    const accentCol = onLight ? accent.primary : accent.highlight;
+
+    // Crisp studio backdrop (white by default, press B to toggle dark studio)
+    ctx.save();
+    ctx.fillStyle = onLight ? '#FFFFFF' : '#070914';
+    ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    // Ultra-delicate architectural drafting grid & crosshairs
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 40; x < ARENA_WIDTH; x += 40) {
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, ARENA_HEIGHT);
+    }
+    for (let y = 40; y < ARENA_HEIGHT; y += 40) {
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(ARENA_WIDTH, y + 0.5);
+    }
+    ctx.stroke();
+
+    // Subtle concentric calibration rings & center axis hairlines
+    ctx.strokeStyle = guideCol;
+    ctx.beginPath();
+    ctx.moveTo(cx, 56);
+    ctx.lineTo(cx, ARENA_HEIGHT - 56);
+    ctx.moveTo(76, cy);
+    ctx.lineTo(ARENA_WIDTH - 76, cy);
+    ctx.stroke();
+
+    ctx.strokeStyle = gridCol;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 88, 0, TWO_PI);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.strokeStyle = guideCol;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 152, 0, TWO_PI);
+    ctx.stroke();
+
+    // Hero-scale orb death animation with localized impact frames, tweens & pixelisation
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(2.15, 2.15);
+    ctx.translate(-d.px, -d.py);
+    this.renderOrbWithFx(ctx, d, age, onLight);
+    ctx.restore();
+
+    // Crisp minimal top-left header inside canvas (no scrolling needed)
+    ctx.save();
+    ctx.fillStyle = accentCol;
+    ctx.translate(28, 28);
+    ctx.rotate(Math.PI * 0.25);
+    ctx.fillRect(-3.5, -3.5, 7, 7);
+    ctx.restore();
+
+    ctx.font = FONT_DEATH_META;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = fg;
+    ctx.fillText('ORB LAB', 42, 28);
+    ctx.fillStyle = subFg;
+    const counter = `${String(animIdx + 1).padStart(2, '0')} / ${ORB_DEATH_ANIMS.length}`;
+    ctx.fillText(`·  ${counter}`, 92, 28);
+
+    // Subtle hairline top-right progress bar showing active slot
+    const pipW = 6;
+    const pipGap = 2.5;
+    const totalW = ORB_DEATH_ANIMS.length * pipW + (ORB_DEATH_ANIMS.length - 1) * pipGap;
+    const startX = ARENA_WIDTH - 28 - totalW;
+    for (let i = 0; i < ORB_DEATH_ANIMS.length; i++) {
+      ctx.fillStyle = i === animIdx ? accentCol : guideCol;
+      ctx.fillRect(startX + i * (pipW + pipGap), 26.5, pipW, i === animIdx ? 3.5 : 2);
+    }
+
+    // Bottom-left bold animation title
+    ctx.font = '700 28px "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = fg;
+    ctx.fillText(ORB_DEATH_LABELS[this.orbAnim], 28, ARENA_HEIGHT - 24);
+
+    // Accent bar under title
+    ctx.fillStyle = accentCol;
+    ctx.fillRect(28, ARENA_HEIGHT - 16, 36, 2.5);
+
+    // Bottom-right compact key hints
+    ctx.font = FONT_DEATH_META;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = subFg;
+    ctx.fillText(
+      '← → SWITCH   ·   SHIFT ±5   ·   B BG   ·   R REPLAY   ·   ESC EXIT',
+      ARENA_WIDTH - 28,
+      ARENA_HEIGHT - 24,
+    );
+
+    ctx.restore();
+  }
+
+  public renderFrameLab(
+    ctx: CanvasRenderingContext2D,
+    age: number,
+    darkBg = false,
+  ) {
+    const cx = ARENA_WIDTH * 0.5;
+    const cy = ARENA_HEIGHT * 0.5;
+    const fIdx = Math.max(0, DEATH_FRAMES.indexOf(this.frame));
+    const onLight = !darkBg;
+    const fg = onLight ? '#0A0D17' : '#F8FAFC';
+    const subFg = onLight ? 'rgba(17, 17, 17, 0.52)' : 'rgba(248, 250, 252, 0.58)';
+    const gridCol = onLight ? 'rgba(17, 17, 17, 0.04)' : 'rgba(255, 255, 255, 0.045)';
+    const accent = onLight ? '#E11D48' : this.palette.primary;
+
+    ctx.save();
+    ctx.fillStyle = onLight ? '#FFFFFF' : '#070914';
+    ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    // Subtle background drafting grid
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 40; x < ARENA_WIDTH; x += 40) {
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, ARENA_HEIGHT);
+    }
+    for (let y = 40; y < ARENA_HEIGHT; y += 40) {
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(ARENA_WIDTH, y + 0.5);
+    }
+    ctx.stroke();
+
+    // Full-viewport live animated death frame
+    this.renderAnimatedFrame(ctx, age, 0, ARENA_HEIGHT, onLight, this.palette, 1);
+
+    // Crisp centered title card
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = FONT_DEATH_META;
+    ctx.fillStyle = accent;
+    ctx.fillText(`FRAME LAB  ·  ${String(fIdx + 1).padStart(2, '0')} / ${String(DEATH_FRAMES.length).padStart(2, '0')}`, cx, cy - 28);
+
+    ctx.font = '700 44px "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif';
+    ctx.fillStyle = fg;
+    ctx.fillText(DEATH_FRAME_LABELS[this.frame], cx, cy + 8);
+
+    // Minimal slot pips beneath title
+    const pipW = 14;
+    const pipGap = 4;
+    const totalW = DEATH_FRAMES.length * pipW + (DEATH_FRAMES.length - 1) * pipGap;
+    const sx = cx - totalW * 0.5;
+    for (let i = 0; i < DEATH_FRAMES.length; i++) {
+      ctx.fillStyle = i === fIdx ? accent : onLight ? 'rgba(17,17,17,0.16)' : 'rgba(255,255,255,0.2)';
+      ctx.fillRect(sx + i * (pipW + pipGap), cy + 40, pipW, i === fIdx ? 3.5 : 2);
+    }
+
+    ctx.font = FONT_DEATH_META;
+    ctx.fillStyle = subFg;
+    ctx.fillText('← → SWITCH   ·   1–8 JUMP   ·   B BG   ·   R REPLAY   ·   ESC EXIT', cx, cy + 68);
+    ctx.restore();
+  }
+
+  private renderAnimatedFrame(
+    ctx: CanvasRenderingContext2D,
+    age: number,
+    yTop: number,
+    yBot: number,
+    onLight: boolean,
+    pal: DeathPalette,
+    alpha: number,
+  ) {
+    if (alpha <= 0.02) return;
+    const h = Math.max(40, yBot - yTop);
+    const w = ARENA_WIDTH;
+    const ink = onLight ? '#0A0D17' : '#FFFFFF';
+    const pri = onLight ? '#E11D48' : pal.primary;
+    const sec = onLight ? '#0284C7' : pal.secondary;
+    const hi = onLight ? '#D97706' : pal.gold;
+    const frame = this.frame;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+
+    if (frame === 'manga_focus') {
+      // Dynamic stepped-rate shonen manga speed-line border around all 4 edges
+      const stepT = Math.floor(age * 12) / 12;
+      const cx = w * 0.5;
+      const cy = yTop + h * 0.5;
+      ctx.beginPath();
+      ctx.rect(0, yTop, w, h);
+      ctx.clip();
+
+      const count = 56;
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * TWO_PI + Math.sin(stepT * 7 + i * 3.1) * 0.04;
+        const pulse = 0.72 + 0.28 * Math.abs(Math.sin(stepT * 11 + i * 1.9));
+        const innerR = Math.min(w, h) * (0.4 + pulse * 0.08);
+        const outerR = Math.hypot(w, h) * 0.62;
+        const spread = (i % 3 === 0 ? 0.032 : 0.016) * pulse;
+        ctx.fillStyle = i % 7 === 0 ? pri : ink;
+        ctx.globalAlpha = alpha * (i % 3 === 0 ? 0.85 : 0.52);
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
+        ctx.lineTo(cx + Math.cos(a - spread) * outerR, cy + Math.sin(a - spread) * outerR);
+        ctx.lineTo(cx + Math.cos(a + spread) * outerR, cy + Math.sin(a + spread) * outerR);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Crisp panel gutter frame
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(2.5, yTop + 2.5, w - 5, h - 5);
+    } else if (frame === 'vhs_crt') {
+      // Animated retro CRT/VHS broadcast frame with moving tracking glitch bar & timecode
+      const scanY = yTop + ((age * 110) % h);
+      ctx.globalAlpha = alpha * (onLight ? 0.07 : 0.14);
+      ctx.fillStyle = ink;
+      ctx.fillRect(0, scanY, w, 18);
+      ctx.fillStyle = sec;
+      ctx.fillRect(0, (scanY + h * 0.48) % h + yTop, w, 4);
+
+      // Subtle CRT scanlines along top/bottom margins
+      ctx.globalAlpha = alpha * (onLight ? 0.08 : 0.12);
+      for (let y = yTop; y < yBot; y += 6) {
+        if (y < yTop + 44 || y > yBot - 44) {
+          ctx.fillRect(0, y, w, 1);
+        }
+      }
+
+      // Corner broadcast viewfinder L-brackets
+      ctx.globalAlpha = alpha * 0.88;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 2.6;
+      const m = 18;
+      const bl = 26;
+      ctx.beginPath();
+      ctx.moveTo(m, yTop + m + bl); ctx.lineTo(m, yTop + m); ctx.lineTo(m + bl, yTop + m);
+      ctx.moveTo(w - m - bl, yTop + m); ctx.lineTo(w - m, yTop + m); ctx.lineTo(w - m, yTop + m + bl);
+      ctx.moveTo(m, yBot - m - bl); ctx.lineTo(m, yBot - m); ctx.lineTo(m + bl, yBot - m);
+      ctx.moveTo(w - m - bl, yBot - m); ctx.lineTo(w - m, yBot - m); ctx.lineTo(w - m, yBot - m - bl);
+      ctx.stroke();
+
+      // Blinking REC dot & live timecode
+      const recOn = Math.floor(age * 2.2) % 2 === 0;
+      if (recOn) {
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.arc(m + 14, yTop + m + 16, 4.5, 0, TWO_PI);
+        ctx.fill();
+      }
+      ctx.font = FONT_DEATH_META;
+      ctx.fillStyle = ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('REC  SP', m + 25, yTop + m + 16);
+      const secStr = String(Math.floor(age) % 60).padStart(2, '0');
+      const frmStr = String(Math.floor((age * 30) % 30)).padStart(2, '0');
+      ctx.textAlign = 'right';
+      ctx.fillText(`00:00:${secStr}:${frmStr}`, w - m - 10, yBot - m - 14);
+    } else if (frame === 'cyber_hud') {
+      // Tactical mech visor: sliding diagonal hazard chevrons + rotating corner rangefinders
+      ctx.beginPath();
+      ctx.rect(0, yTop, w, h);
+      ctx.clip();
+      const shift = (age * 48) % 28;
+      ctx.fillStyle = pri;
+      ctx.globalAlpha = alpha * 0.72;
+      for (let x = -28; x < w + 28; x += 28) {
+        ctx.beginPath();
+        ctx.moveTo(x + shift, yTop);
+        ctx.lineTo(x + shift + 12, yTop);
+        ctx.lineTo(x + shift + 4, yTop + 10);
+        ctx.lineTo(x + shift - 8, yTop + 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(w - (x + shift), yBot);
+        ctx.lineTo(w - (x + shift) - 12, yBot);
+        ctx.lineTo(w - (x + shift) - 4, yBot - 10);
+        ctx.lineTo(w - (x + shift) + 8, yBot - 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Rotating corner rangefinder arcs
+      ctx.strokeStyle = sec;
+      ctx.lineWidth = 1.8;
+      const corners = [
+        [24, yTop + 24],
+        [w - 24, yTop + 24],
+        [24, yBot - 24],
+        [w - 24, yBot - 24],
+      ];
+      for (let i = 0; i < 4; i++) {
+        const [cx, cy] = corners[i];
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(age * (i % 2 === 0 ? 1.4 : -1.4));
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 1.15);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Side tick ruler bars
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1.2;
+      ctx.globalAlpha = alpha * 0.55;
+      for (let y = yTop + 56; y < yBot - 56; y += 18) {
+        const len = ((Math.round((y + age * 20) / 18)) % 3 === 0) ? 12 : 6;
+        ctx.beginPath();
+        ctx.moveTo(8, y); ctx.lineTo(8 + len, y);
+        ctx.moveTo(w - 8, y); ctx.lineTo(w - 8 - len, y);
+        ctx.stroke();
+      }
+    } else if (frame === 'gilded_cinema') {
+      // Art-deco 35mm filmstrip sprockets gliding smoothly + shimmering gilded double border
+      const stripW = 24;
+      ctx.fillStyle = onLight ? '#0A0D17' : 'rgba(5,7,20,0.88)';
+      ctx.fillRect(0, yTop, stripW, h);
+      ctx.fillRect(w - stripW, yTop, stripW, h);
+
+      const offset = (age * 64) % 34;
+      ctx.fillStyle = onLight ? '#FFFFFF' : '#0F172A';
+      for (let y = yTop - 34; y < yBot + 34; y += 34) {
+        ctx.fillRect(6, y + offset, 12, 16);
+        ctx.fillRect(w - 18, y + offset, 12, 16);
+      }
+
+      // Shimmering double gold inner borders
+      const shimmer = 0.65 + 0.35 * Math.sin(age * 3.8);
+      ctx.strokeStyle = hi;
+      ctx.globalAlpha = alpha * shimmer;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(stripW + 8, yTop + 10, w - (stripW + 8) * 2, h - 20);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(stripW + 13, yTop + 15, w - (stripW + 13) * 2, h - 30);
+    } else if (frame === 'prism_neon') {
+      // Racing multi-color chromatic light-tube segments orbiting the perimeter
+      const pad = 10;
+      const fw = w - pad * 2;
+      const fh = h - pad * 2;
+      const perim = (fw + fh) * 2;
+      const colors = ['#EF4444', '#F59E0B', '#22C55E', '#06B6D4', '#6366F1', '#EC4899'];
+
+      const pointOnRect = (d: number): [number, number] => {
+        const u = ((d % perim) + perim) % perim;
+        if (u < fw) return [pad + u, yTop + pad];
+        if (u < fw + fh) return [pad + fw, yTop + pad + (u - fw)];
+        if (u < fw * 2 + fh) return [pad + fw - (u - fw - fh), yTop + pad + fh];
+        return [pad, yTop + pad + fh - (u - fw * 2 - fh)];
+      };
+
+      // Faint base track
+      ctx.strokeStyle = onLight ? 'rgba(17,17,17,0.1)' : 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(pad, yTop + pad, fw, fh);
+
+      // 6 orbiting racing light segments
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const start = age * 260 + (i / 6) * perim;
+        const segLen = perim / 10;
+        ctx.strokeStyle = colors[i];
+        ctx.beginPath();
+        for (let k = 0; k <= 12; k++) {
+          const [px, py] = pointOnRect(start + (k / 12) * segLen);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    } else if (frame === 'shatter_glass') {
+      // Spiderwebbed crystalline fracture webs creeping inward from all 4 corners
+      const grow = 1 - Math.pow(1 - clamp(age / 0.55, 0, 1), 3);
+      const corners = [
+        [0, yTop, 1, 1],
+        [w, yTop, -1, 1],
+        [0, yBot, 1, -1],
+        [w, yBot, -1, -1],
+      ];
+      for (let c = 0; c < 4; c++) {
+        const [cx, cy, sx, sy] = corners[c];
+        for (let rIdx = 0; rIdx < 5; rIdx++) {
+          const ang = (rIdx / 4) * (Math.PI * 0.5);
+          const len = (56 + (rIdx % 2) * 34) * grow;
+          const mx = cx + sx * Math.cos(ang + 0.08) * len * 0.55;
+          const my = cy + sy * Math.sin(ang - 0.08) * len * 0.55;
+          const ex = cx + sx * Math.cos(ang) * len;
+          const ey = cy + sy * Math.sin(ang) * len;
+          ctx.strokeStyle = rIdx % 2 === 0 ? ink : sec;
+          ctx.lineWidth = rIdx % 2 === 0 ? 2.2 : 1.2;
+          ctx.globalAlpha = alpha * (0.7 + 0.3 * Math.sin(age * 6 + c + rIdx));
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(mx, my);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = alpha * 0.45;
+      ctx.strokeStyle = sec;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(4, yTop + 4, w - 8, h - 8);
+    } else if (frame === 'lightning_cage') {
+      // Live crackling Tesla electric arcs leaping along all 4 perimeter edges
+      const stepT = Math.floor(age * 20);
+      const jitter = (idx: number, seed: number) =>
+        Math.sin(stepT * 13.7 + idx * 5.3 + seed * 19.1) * 7.5;
+
+      const drawEdge = (x0: number, y0: number, x1: number, y1: number, seed: number) => {
+        ctx.beginPath();
+        const segs = 14;
+        for (let i = 0; i <= segs; i++) {
+          const f = i / segs;
+          const mx = x0 + (x1 - x0) * f + (i === 0 || i === segs ? 0 : (y0 === y1 ? 0 : jitter(i, seed)));
+          const my = y0 + (y1 - y0) * f + (i === 0 || i === segs ? 0 : (x0 === x1 ? 0 : jitter(i, seed)));
+          if (i === 0) ctx.moveTo(mx, my);
+          else ctx.lineTo(mx, my);
+        }
+        ctx.stroke();
+      };
+
+      const p = 10;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = sec;
+      ctx.lineWidth = 4;
+      ctx.globalAlpha = alpha * 0.45;
+      drawEdge(p, yTop + p, w - p, yTop + p, 1);
+      drawEdge(w - p, yTop + p, w - p, yBot - p, 2);
+      drawEdge(w - p, yBot - p, p, yBot - p, 3);
+      drawEdge(p, yBot - p, p, yTop + p, 4);
+
+      ctx.strokeStyle = onLight ? '#0284C7' : '#FFFFFF';
+      ctx.lineWidth = 1.8;
+      ctx.globalAlpha = alpha * 0.95;
+      drawEdge(p, yTop + p, w - p, yTop + p, 1);
+      drawEdge(w - p, yTop + p, w - p, yBot - p, 2);
+      drawEdge(w - p, yBot - p, p, yBot - p, 3);
+      drawEdge(p, yBot - p, p, yTop + p, 4);
+
+      // Corner Tesla coil nodes
+      ctx.fillStyle = hi;
+      for (const [nx, ny] of [[p, yTop + p], [w - p, yTop + p], [w - p, yBot - p], [p, yBot - p]]) {
+        ctx.beginPath();
+        ctx.arc(nx, ny, 4.5 + Math.sin(age * 30) * 1.4, 0, TWO_PI);
+        ctx.fill();
+      }
+    } else if (frame === 'sakura_ink') {
+      // Calligraphic sumi-e tapered dry-brush frame with drifting rim petals & red hanko stamp
+      const sweep = 1 - Math.pow(1 - clamp(age / 0.52, 0, 1), 3);
+      ctx.strokeStyle = ink;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 7;
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(12, yTop + 12); ctx.lineTo(12 + (w - 24) * sweep, yTop + 12);
+      ctx.moveTo(w - 12, yBot - 12); ctx.lineTo(w - 12 - (w - 24) * sweep, yBot - 12);
+      ctx.stroke();
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(12, yTop + 12); ctx.lineTo(12, yTop + 12 + (h - 24) * sweep);
+      ctx.moveTo(w - 12, yBot - 12); ctx.lineTo(w - 12, yBot - 12 - (h - 24) * sweep);
+      ctx.stroke();
+
+      // Red hanko square seal stamp in bottom-right corner
+      ctx.fillStyle = '#DC2626';
+      ctx.globalAlpha = alpha * clamp(age * 2.5, 0, 0.92);
+      ctx.fillRect(w - 42, yBot - 42, 18, 18);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(w - 39, yBot - 39, 12, 12);
+
+      // Softly drifting sakura rim petals
+      ctx.fillStyle = onLight ? '#DB2777' : '#FBCFE8';
+      for (let i = 0; i < 8; i++) {
+        const px = ((age * (28 + (i % 3) * 14) + i * 97) % w);
+        const py = i % 2 === 0 ? yTop + 20 + Math.sin(age * 3 + i) * 10 : yBot - 22 + Math.cos(age * 2.7 + i) * 10;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(age * 2 + i);
+        ctx.globalAlpha = alpha * 0.85;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 5.5, 2.8, 0, 0, TWO_PI);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private getOrbImpactProfile(anim: OrbDeathAnim): {
+    impactAt: number;
+    impactDur: number;
+    secondImpactAt?: number;
+    pixStart: number;
+    pixEnd: number;
+    pixMax: number;
+    punchScale: number;
+    jitterAmp: number;
+    speedLines: number;
+    style: 'invert' | 'slash' | 'ring' | 'glitch';
+  } {
+    switch (anim) {
+      case 'bisect_slice':
+        return { impactAt: 0.03, impactDur: 0.13, pixStart: 0.03, pixEnd: 0.21, pixMax: 5, punchScale: 0.24, jitterAmp: 5.5, speedLines: 14, style: 'slash' };
+      case 'glass_shatter':
+        return { impactAt: 0.1, impactDur: 0.13, pixStart: 0.1, pixEnd: 0.28, pixMax: 6, punchScale: 0.22, jitterAmp: 6.0, speedLines: 18, style: 'invert' };
+      case 'void_implode':
+        return { impactAt: 0.3, impactDur: 0.14, pixStart: 0.27, pixEnd: 0.48, pixMax: 7, punchScale: 0.34, jitterAmp: 7.0, speedLines: 20, style: 'ring' };
+      case 'pixel_dissolve':
+        return { impactAt: 0.06, impactDur: 0.12, secondImpactAt: 0.24, pixStart: 0.02, pixEnd: 0.52, pixMax: 7, punchScale: 0.18, jitterAmp: 4.5, speedLines: 12, style: 'glitch' };
+      case 'chromatic_glitch':
+        return { impactAt: 0.04, impactDur: 0.12, secondImpactAt: 0.28, pixStart: 0.02, pixEnd: 0.58, pixMax: 8, punchScale: 0.2, jitterAmp: 8.5, speedLines: 14, style: 'glitch' };
+      case 'ink_splatter':
+        return { impactAt: 0.02, impactDur: 0.12, pixStart: 0.02, pixEnd: 0.18, pixMax: 4, punchScale: 0.28, jitterAmp: 6.5, speedLines: 16, style: 'invert' };
+      case 'petal_scatter':
+        return { impactAt: 0.04, impactDur: 0.11, pixStart: 0.04, pixEnd: 0.19, pixMax: 3.5, punchScale: 0.16, jitterAmp: 3.0, speedLines: 12, style: 'ring' };
+      case 'plasma_pop':
+        return { impactAt: 0.21, impactDur: 0.09, secondImpactAt: 0.25, pixStart: 0.22, pixEnd: 0.46, pixMax: 7, punchScale: 0.32, jitterAmp: 8.0, speedLines: 22, style: 'invert' };
+      case 'solar_eclipse':
+        return { impactAt: 0.05, impactDur: 0.14, pixStart: 0.05, pixEnd: 0.25, pixMax: 5, punchScale: 0.26, jitterAmp: 5.0, speedLines: 18, style: 'ring' };
+      case 'origami_fold':
+        return { impactAt: 0.04, impactDur: 0.12, pixStart: 0.04, pixEnd: 0.2, pixMax: 4, punchScale: 0.2, jitterAmp: 4.0, speedLines: 12, style: 'slash' };
+      case 'quantum_bloom':
+        return { impactAt: 0.07, impactDur: 0.13, pixStart: 0.06, pixEnd: 0.24, pixMax: 4.5, punchScale: 0.24, jitterAmp: 3.5, speedLines: 16, style: 'ring' };
+      case 'supernova_ring':
+        return { impactAt: 0.12, impactDur: 0.15, pixStart: 0.11, pixEnd: 0.36, pixMax: 7, punchScale: 0.34, jitterAmp: 7.5, speedLines: 22, style: 'invert' };
+      case 'chain_snap':
+        return { impactAt: 0.24, impactDur: 0.15, pixStart: 0.23, pixEnd: 0.42, pixMax: 5.5, punchScale: 0.28, jitterAmp: 7.0, speedLines: 18, style: 'slash' };
+      case 'vapor_evap':
+        return { impactAt: 0.08, impactDur: 0.13, pixStart: 0.08, pixEnd: 0.34, pixMax: 5, punchScale: 0.18, jitterAmp: 3.5, speedLines: 10, style: 'ring' };
+      case 'chrono_rewind':
+        return { impactAt: 0.16, impactDur: 0.15, pixStart: 0.14, pixEnd: 0.42, pixMax: 6, punchScale: 0.24, jitterAmp: 5.0, speedLines: 16, style: 'glitch' };
+      case 'prism_split':
+        return { impactAt: 0.06, impactDur: 0.14, pixStart: 0.07, pixEnd: 0.28, pixMax: 5, punchScale: 0.22, jitterAmp: 4.5, speedLines: 16, style: 'slash' };
+      case 'magnetic_rip':
+        return { impactAt: 0.26, impactDur: 0.15, pixStart: 0.25, pixEnd: 0.46, pixMax: 6, punchScale: 0.3, jitterAmp: 6.5, speedLines: 18, style: 'invert' };
+      case 'crystal_freeze':
+        return { impactAt: 0.08, impactDur: 0.14, pixStart: 0.08, pixEnd: 0.28, pixMax: 5, punchScale: 0.22, jitterAmp: 4.5, speedLines: 16, style: 'ring' };
+      case 'black_hole':
+        return { impactAt: 0.14, impactDur: 0.16, pixStart: 0.13, pixEnd: 0.36, pixMax: 6.5, punchScale: 0.32, jitterAmp: 6.0, speedLines: 20, style: 'ring' };
+      case 'meteor_impact':
+        return { impactAt: 0.16, impactDur: 0.16, pixStart: 0.15, pixEnd: 0.38, pixMax: 7, punchScale: 0.36, jitterAmp: 9.0, speedLines: 22, style: 'invert' };
+      case 'portal_warp':
+        return { impactAt: 0.18, impactDur: 0.14, secondImpactAt: 0.34, pixStart: 0.16, pixEnd: 0.44, pixMax: 6, punchScale: 0.26, jitterAmp: 5.0, speedLines: 16, style: 'glitch' };
+      case 'rune_seal':
+        return { impactAt: 0.22, impactDur: 0.14, pixStart: 0.21, pixEnd: 0.4, pixMax: 5, punchScale: 0.26, jitterAmp: 4.5, speedLines: 18, style: 'ring' };
+      case 'liquid_melt':
+        return { impactAt: 0.08, impactDur: 0.12, pixStart: 0.08, pixEnd: 0.26, pixMax: 4, punchScale: 0.2, jitterAmp: 3.0, speedLines: 10, style: 'ring' };
+      case 'sound_wave':
+        return { impactAt: 0.05, impactDur: 0.12, secondImpactAt: 0.24, pixStart: 0.05, pixEnd: 0.36, pixMax: 5, punchScale: 0.28, jitterAmp: 6.5, speedLines: 20, style: 'ring' };
+    }
+  }
+
+  private renderOrbWithFx(
+    ctx: CanvasRenderingContext2D,
+    d: DeathRenderContext,
+    age: number,
+    onLight: boolean,
+  ) {
+    const prof = this.getOrbImpactProfile(this.orbAnim);
+    const px = d.px;
+    const py = d.py;
+    const ang = d.slashAngle;
+    const pal = this.palette;
+    const lp = this.getLightAccent(this.orbAnim);
+
+    const easeOutBack = (t: number) => {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    };
+
+    // Determine if currently inside a localized impact frame window
+    const inFirst = age >= prof.impactAt && age < prof.impactAt + prof.impactDur;
+    const inSecond =
+      prof.secondImpactAt !== undefined &&
+      age >= prof.secondImpactAt &&
+      age < prof.secondImpactAt + prof.impactDur * 0.85;
+    const inImpact = inFirst || inSecond;
+    const impStart = inSecond && prof.secondImpactAt !== undefined ? prof.secondImpactAt : prof.impactAt;
+    const impNorm = inImpact ? clamp((age - impStart) / prof.impactDur, 0, 1) : 0;
+
+    // Expressive anticipation & overshoot tween scale/shake applied ONLY to the orb region
+    let tweenScale = 1;
+    let shakeX = 0;
+    let shakeY = 0;
+    if (age < prof.impactAt && prof.impactAt > 0.04) {
+      const pre = clamp(age / prof.impactAt, 0, 1);
+      // Subtle anticipation squash-pull before detonation
+      tweenScale = 1 - Math.sin(pre * Math.PI) * 0.14;
+      shakeX = Math.sin(age * 190) * pre * 1.4;
+      shakeY = Math.cos(age * 215) * pre * 1.4;
+    } else if (age >= prof.impactAt && age < prof.impactAt + 0.42) {
+      const post = clamp((age - prof.impactAt) / 0.42, 0, 1);
+      const spring = easeOutBack(post);
+      tweenScale = 1 + (1 - clamp(spring, 0, 1.35)) * prof.punchScale + (inImpact ? prof.punchScale * 0.55 * (1 - impNorm) : 0);
+      const decay = Math.pow(1 - post, 2.2);
+      shakeX = Math.sin(age * 210 + 0.7) * prof.jitterAmp * decay;
+      shakeY = Math.cos(age * 245 + 1.2) * prof.jitterAmp * decay;
+    }
+
+    // Best-moment localized pixelisation strictly inside the orb's own buffer
+    let pixBlock = 1;
+    if (age >= prof.pixStart && age < prof.pixEnd) {
+      const pn = (age - prof.pixStart) / (prof.pixEnd - prof.pixStart);
+      if (this.orbAnim === 'chromatic_glitch' || this.orbAnim === 'chrono_rewind') {
+        const stepIdx = Math.floor(age * 24) % 4;
+        pixBlock = stepIdx === 0 ? prof.pixMax : stepIdx === 1 ? 2 : stepIdx === 2 ? Math.max(2, prof.pixMax * 0.65) : 1;
+      } else {
+        // Stepped crisp mosaic ramp down to HD
+        pixBlock = pn < 0.28 ? prof.pixMax : pn < 0.56 ? Math.max(2, prof.pixMax * 0.62) : pn < 0.82 ? Math.max(2, prof.pixMax * 0.36) : 2;
+      }
+    }
+
+    // Localized impact frame background disc + spiky speed lines (STRICTLY around the orb, never fullscreen)
+    if (inImpact) {
+      const flashA = Math.pow(1 - impNorm, 0.75);
+      const burstR = PLAYER_RADIUS * (4.6 + (1 - impNorm) * 1.4);
+      const hitBg = onLight ? (impNorm < 0.38 ? '#0A0D17' : lp.primary) : impNorm < 0.4 ? '#FFFFFF' : pal.primary;
+      const hitLine = onLight ? (impNorm < 0.38 ? '#FFFFFF' : '#0A0D17') : impNorm < 0.4 ? '#050714' : '#FFFFFF';
+
+      ctx.save();
+      ctx.translate(px + shakeX, py + shakeY);
+
+      if (prof.style === 'slash') {
+        // Directional impact wedge strip cropped around orb
+        ctx.rotate(ang);
+        ctx.globalAlpha = flashA * 0.92;
+        ctx.fillStyle = hitBg;
+        ctx.beginPath();
+        ctx.moveTo(-burstR * 1.35, 0);
+        ctx.lineTo(0, -PLAYER_RADIUS * 1.75 * flashA);
+        ctx.lineTo(burstR * 1.35, 0);
+        ctx.lineTo(0, PLAYER_RADIUS * 1.75 * flashA);
+        ctx.closePath();
+        ctx.fill();
+      } else if (prof.style === 'glitch') {
+        // Compact corrupted offset box flash strictly around orb
+        ctx.globalAlpha = flashA * 0.82;
+        ctx.fillStyle = onLight ? lp.secondary : '#22D3EE';
+        ctx.fillRect(-burstR * 0.92 - 6, -burstR * 0.42, burstR * 1.84, burstR * 0.84);
+        ctx.fillStyle = hitBg;
+        ctx.fillRect(-burstR * 0.82 + 4, -burstR * 0.32, burstR * 1.64, burstR * 0.64);
+      } else {
+        // Circular/ring localized anime impact punch disc
+        ctx.globalAlpha = flashA * 0.88;
+        ctx.fillStyle = hitBg;
+        ctx.beginPath();
+        ctx.arc(0, 0, PLAYER_RADIUS * (2.6 + (1 - impNorm) * 1.35), 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = hitLine;
+        ctx.lineWidth = 2.6 * flashA;
+        ctx.beginPath();
+        ctx.arc(0, 0, PLAYER_RADIUS * (3.15 + impNorm * 1.9), 0, TWO_PI);
+        ctx.stroke();
+      }
+
+      // Localized spiky radial impact speed lines ONLY around the orb
+      ctx.strokeStyle = hitLine;
+      ctx.globalAlpha = flashA * 0.95;
+      for (let i = 0; i < prof.speedLines; i++) {
+        const la = (i / prof.speedLines) * TWO_PI + (inSecond ? 0.22 : 0) + ang * 0.4;
+        const inner = PLAYER_RADIUS * (i % 2 === 0 ? 1.55 : 2.15);
+        const outer = PLAYER_RADIUS * (i % 3 === 0 ? 5.6 : 4.1) * (0.85 + flashA * 0.35);
+        ctx.lineWidth = i % 3 === 0 ? 2.4 : 1.3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(la) * inner, Math.sin(la) * inner);
+        ctx.lineTo(Math.cos(la) * outer, Math.sin(la) * outer);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Draw orb animation cleanly into localized offscreen buffer for pixelisation & tweening
+    const fx = this.orbFxCanvas;
+    const pix = this.orbPixCanvas;
+    if (pixBlock > 1.05 && fx && pix) {
+      const fCtx = fx.getContext('2d');
+      const pCtx = pix.getContext('2d');
+      if (fCtx && pCtx) {
+        const box = fx.width;
+        const half = box * 0.5;
+        fCtx.clearRect(0, 0, box, box);
+        fCtx.save();
+        fCtx.translate(half, half);
+        fCtx.scale(tweenScale, tweenScale);
+        fCtx.translate(-px, -py);
+        this.renderOrbDeathAnim(fCtx, d, age, onLight);
+        fCtx.restore();
+
+        // Downscale to crisp mosaic resolution then blit nearest-neighbor strictly over the orb
+        const tw = Math.max(14, Math.round(box / pixBlock));
+        const th = Math.max(14, Math.round(box / pixBlock));
+        pCtx.clearRect(0, 0, tw, th);
+        pCtx.imageSmoothingEnabled = false;
+        pCtx.drawImage(fx, 0, 0, box, box, 0, 0, tw, th);
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        // Brief chromatic echo split strictly on the orb during impact frames
+        if (inImpact && impNorm < 0.65) {
+          ctx.globalAlpha = 0.38;
+          ctx.drawImage(pix, 0, 0, tw, th, px - half + shakeX - 5, py - half + shakeY, box, box);
+          ctx.drawImage(pix, 0, 0, tw, th, px - half + shakeX + 5, py - half + shakeY, box, box);
+          ctx.globalAlpha = 1;
+        }
+        ctx.drawImage(pix, 0, 0, tw, th, px - half + shakeX, py - half + shakeY, box, box);
+        ctx.restore();
+        return;
+      }
+    }
+
+    // Crisp HD tweened draw when outside the pixelisation climax window
+    ctx.save();
+    ctx.translate(px + shakeX, py + shakeY);
+    ctx.scale(tweenScale, tweenScale);
+    ctx.translate(-px, -py);
+    this.renderOrbDeathAnim(ctx, d, age, onLight);
+    ctx.restore();
+
+    // Secondary concentric shock ripple echoing right after the primary impact frame
+    const ripAge = age - prof.impactAt;
+    if (ripAge > 0 && ripAge < 0.72) {
+      const rp = ripAge / 0.72;
+      const easeR = 1 - Math.pow(1 - rp, 3.2);
+      ctx.save();
+      ctx.globalAlpha = (1 - rp) * 0.58;
+      ctx.strokeStyle = onLight ? lp.secondary : pal.gold;
+      ctx.lineWidth = Math.max(0.8, 2.2 * (1 - rp));
+      ctx.beginPath();
+      ctx.arc(px, py, PLAYER_RADIUS * (1.8 + easeR * 5.2), 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle floating crystal glint sparkles around the lingering aftermath
+    if (age > prof.impactAt + 0.08) {
+      const spA = clamp(1 - (age - prof.impactAt) * 0.32, 0.28, 0.9);
+      for (let i = 0; i < 4; i++) {
+        const p = this.orbPieces[36 + i];
+        if (!p) continue;
+        const sa = p.angle + age * 0.28;
+        const sr = PLAYER_RADIUS * (2.6 + (i % 2) * 1.45) + Math.sin(age * 2.5 + i) * 3;
+        const tw = 0.45 + 0.55 * Math.abs(Math.sin(age * 4.2 + p.rot));
+        const len = (3.4 + (i % 2) * 2.2) * tw;
+        const sx = px + Math.cos(sa) * sr;
+        const sy = py + Math.sin(sa) * sr;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(age * 0.5 + i);
+        ctx.globalAlpha = spA * tw;
+        ctx.fillStyle = onLight ? (i % 2 === 0 ? lp.primary : lp.highlight) : '#FFFFFF';
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const ka = (k / 8) * TWO_PI;
+          const kl = k % 2 === 0 ? len : 0.9;
+          if (k === 0) ctx.moveTo(Math.cos(ka) * kl, Math.sin(ka) * kl);
+          else ctx.lineTo(Math.cos(ka) * kl, Math.sin(ka) * kl);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  private getLightAccent(anim: OrbDeathAnim) {
+    switch (anim) {
+      case 'bisect_slice':
+        return { core: '#0B0D17', primary: '#E11D48', secondary: '#0EA5E9', highlight: '#F59E0B' };
+      case 'glass_shatter':
+        return { core: '#0F172A', primary: '#0284C7', secondary: '#38BDF8', highlight: '#7C3AED' };
+      case 'void_implode':
+        return { core: '#05070F', primary: '#6D28D9', secondary: '#EC4899', highlight: '#F59E0B' };
+      case 'pixel_dissolve':
+        return { core: '#111827', primary: '#059669', secondary: '#14B8A6', highlight: '#F59E0B' };
+      case 'chromatic_glitch':
+        return { core: '#0B0D17', primary: '#E11D48', secondary: '#06B6D4', highlight: '#8B5CF6' };
+      case 'ink_splatter':
+        return { core: '#09090B', primary: '#DC2626', secondary: '#1E293B', highlight: '#F97316' };
+      case 'petal_scatter':
+        return { core: '#18181B', primary: '#DB2777', secondary: '#F43F5E', highlight: '#D97706' };
+      case 'plasma_pop':
+        return { core: '#090D1A', primary: '#2563EB', secondary: '#06B6D4', highlight: '#F59E0B' };
+      case 'solar_eclipse':
+        return { core: '#05060C', primary: '#EA580C', secondary: '#DC2626', highlight: '#F59E0B' };
+      case 'origami_fold':
+        return { core: '#0F172A', primary: '#4F46E5', secondary: '#0EA5E9', highlight: '#F43F5E' };
+      case 'quantum_bloom':
+        return { core: '#0B1120', primary: '#7C3AED', secondary: '#0D9488', highlight: '#D97706' };
+      case 'supernova_ring':
+        return { core: '#090D18', primary: '#F97316', secondary: '#E11D48', highlight: '#EAB308' };
+      case 'chain_snap':
+        return { core: '#0F172A', primary: '#475569', secondary: '#DC2626', highlight: '#F59E0B' };
+      case 'vapor_evap':
+        return { core: '#18181B', primary: '#64748B', secondary: '#EA580C', highlight: '#F59E0B' };
+      case 'chrono_rewind':
+        return { core: '#0B1020', primary: '#0891B2', secondary: '#4F46E5', highlight: '#D97706' };
+      case 'prism_split':
+        return { core: '#0A0D17', primary: '#EC4899', secondary: '#06B6D4', highlight: '#EAB308' };
+      case 'magnetic_rip':
+        return { core: '#090D1A', primary: '#DC2626', secondary: '#2563EB', highlight: '#8B5CF6' };
+      case 'crystal_freeze':
+        return { core: '#0C4A6E', primary: '#0284C7', secondary: '#38BDF8', highlight: '#6366F1' };
+      case 'black_hole':
+        return { core: '#05060C', primary: '#D97706', secondary: '#7C3AED', highlight: '#F59E0B' };
+      case 'meteor_impact':
+        return { core: '#111827', primary: '#EA580C', secondary: '#DC2626', highlight: '#FACC15' };
+      case 'portal_warp':
+        return { core: '#090D1A', primary: '#0891B2', secondary: '#DB2777', highlight: '#8B5CF6' };
+      case 'rune_seal':
+        return { core: '#0F172A', primary: '#B45309', secondary: '#DC2626', highlight: '#F59E0B' };
+      case 'liquid_melt':
+        return { core: '#090D1A', primary: '#10B981', secondary: '#06B6D4', highlight: '#A855F7' };
+      case 'sound_wave':
+        return { core: '#0A0D17', primary: '#2563EB', secondary: '#E11D48', highlight: '#06B6D4' };
+    }
+  }
+
+  private renderOrbDeathAnim(
+    ctx: CanvasRenderingContext2D,
+    d: DeathRenderContext,
+    age: number,
+    onLight: boolean,
+  ) {
+    const px = d.px;
+    const py = d.py;
+    const r = PLAYER_RADIUS;
+    const ang = d.slashAngle;
+    const pal = this.palette;
+    const lightPal = this.getLightAccent(this.orbAnim);
+    const pieces = this.orbPieces;
+    const anim = this.orbAnim;
+
+    const coreCol = onLight ? lightPal.core : '#FFFFFF';
+    const inkCol = onLight ? '#0A0D17' : pal.deep;
+    const priCol = onLight ? lightPal.primary : pal.primary;
+    const secCol = onLight ? lightPal.secondary : pal.secondary;
+    const hiCol = onLight ? lightPal.highlight : pal.gold;
+    const contrastCol = onLight ? '#FFFFFF' : '#050714';
+
+    const pickTone = (tone: number): string => {
+      if (tone === 0) return coreCol;
+      if (tone === 1) return priCol;
+      if (tone === 2) return secCol;
+      return hiCol;
+    };
+
+    const drawGlow = (x: number, y: number, radius: number, alpha: number) => {
+      if (alpha <= 0.01) return;
+      if (onLight) {
+        // Subtle crisp radial halo tint on pure white canvas
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha * 0.22, 0, 0.26);
+        ctx.fillStyle = priCol;
+        ctx.beginPath();
+        ctx.arc(x, y, radius * 0.72, 0, TWO_PI);
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
+      if (!this.sprites.whiteBloomCanvas) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      const sz = radius * 2;
+      ctx.drawImage(this.sprites.whiteBloomCanvas, x - radius, y - radius, sz, sz);
+      ctx.restore();
+    };
+
+    const drawMote = (x: number, y: number, radius: number, alpha: number) => {
+      if (onLight || !this.sprites.softMoteCanvas || alpha <= 0.01) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      const sz = radius * 2;
+      ctx.drawImage(this.sprites.softMoteCanvas, x - radius, y - radius, sz, sz);
+      ctx.restore();
+    };
+
+    const drawFourStar = (x: number, y: number, len: number, width: number, rot: number, color: string, alpha: number) => {
+      if (alpha <= 0.01 || len <= 0.5) return;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let k = 0; k < 8; k++) {
+        const ka = (k / 8) * TWO_PI;
+        const kl = k % 2 === 0 ? len : width;
+        if (k === 0) ctx.moveTo(Math.cos(ka) * kl, Math.sin(ka) * kl);
+        else ctx.lineTo(Math.cos(ka) * kl, Math.sin(ka) * kl);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    ctx.save();
+
+    if (anim === 'bisect_slice') {
+      // Dramatic sword-draw katana cleave: wide flash line, recoil halves, crescent wake arcs, tapered spark fan
+      const splitP = clamp((age - 0.04) / 0.52, 0, 1);
+      const easeOut = 1 - Math.pow(1 - splitP, 3.4);
+      const drift = easeOut * (r * 2.55 + 10) + Math.min(age, 2.5) * 2.4;
+      const tilt = easeOut * 0.44;
+      const nx = -Math.sin(ang);
+      const ny = Math.cos(ang);
+
+      // Sweeping full-length blade ribbon flash
+      const slashA = clamp(1 - age / 0.95, 0.24, 1);
+      drawGlow(px, py, r * (3.8 + easeOut * 1.6), slashA * 0.52);
+
+      // Expanding diagonal crescent shockwaves
+      if (age < 0.78) {
+        const ringP = 1 - Math.pow(1 - clamp(age / 0.78, 0, 1), 3);
+        ctx.save();
+        ctx.globalAlpha = (1 - age / 0.78) * 0.85;
+        ctx.strokeStyle = secCol;
+        ctx.lineWidth = 2.4 * (1 - age / 0.78);
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1.2 + ringP * 5.2), ang - 0.9, ang + 0.9);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1.2 + ringP * 5.2), ang + Math.PI - 0.9, ang + Math.PI + 0.9);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Razor slash line + chromatic echo offset line
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      const bladeLen = age < 0.16 ? r * (6.8 - age * 10) : r * (4.4 + easeOut * 1.1);
+      const cutW = age < 0.11 ? 5.2 : 1.9;
+
+      // Chromatic echo slash
+      ctx.strokeStyle = secCol;
+      ctx.globalAlpha = slashA * 0.6;
+      ctx.lineWidth = cutW * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen * 0.9, 2.2);
+      ctx.lineTo(bladeLen * 0.9, 2.2);
+      ctx.stroke();
+
+      // Primary glowing tapered diamond slash
+      ctx.fillStyle = priCol;
+      ctx.globalAlpha = slashA * 0.92;
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen, 0);
+      ctx.lineTo(0, -cutW * 1.45);
+      ctx.lineTo(bladeLen, 0);
+      ctx.lineTo(0, cutW * 1.45);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = coreCol;
+      ctx.globalAlpha = slashA;
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen * 0.85, 0);
+      ctx.lineTo(0, -cutW * 0.62);
+      ctx.lineTo(bladeLen * 0.85, 0);
+      ctx.lineTo(0, cutW * 0.62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Brief sharp impact diamond flare at center
+      if (age < 0.36) {
+        const fa = 1 - age / 0.36;
+        drawFourStar(px, py, r * (4.8 * fa + 1.2), 2.4 * fa, ang, hiCol, fa);
+        drawFourStar(px, py, r * (3.1 * fa + 0.8), 1.4 * fa, ang + Math.PI * 0.25, coreCol, fa * 0.9);
+      }
+
+      // Two clipped halves drifting apart with crisp rims & internal slice glow
+      for (let side = -1; side <= 1; side += 2) {
+        const hx = px + nx * drift * side;
+        const hy = py + ny * drift * side;
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.rotate(ang + tilt * side);
+        ctx.globalAlpha = clamp(1 - Math.max(0, age - 1.1) * 0.1, 0.78, 1);
+
+        // Trailing slice wake arc
+        if (age < 0.55) {
+          ctx.strokeStyle = priCol;
+          ctx.globalAlpha = (1 - age / 0.55) * 0.45;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, -side * 5, r + 6.5, side > 0 ? 0.15 : Math.PI + 0.15, side > 0 ? Math.PI - 0.15 : TWO_PI - 0.15);
+          ctx.stroke();
+          ctx.globalAlpha = clamp(1 - Math.max(0, age - 1.1) * 0.1, 0.78, 1);
+        }
+
+        // Bold outer arc rim
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 4.8, side > 0 ? 0 : Math.PI, side > 0 ? Math.PI : TWO_PI);
+        ctx.stroke();
+
+        // Main orb hemisphere
+        ctx.fillStyle = coreCol;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, side > 0 ? 0 : Math.PI, side > 0 ? Math.PI : TWO_PI);
+        ctx.closePath();
+        ctx.fill();
+
+        // Razor bright cut edge
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-r - 1.5, 0);
+        ctx.lineTo(r + 1.5, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 22 high-velocity spark needles spraying along the cut axis
+      const sparkAlpha = clamp(1 - age / 1.05, 0.25, 1);
+      for (let i = 0; i < 22; i++) {
+        const p = pieces[i];
+        const dir = i % 2 === 0 ? ang : ang + Math.PI;
+        const a = dir + p.gx * 0.42;
+        const dist = (1 - Math.exp(-age * p.drag)) * (p.speed * 0.56);
+        const sx = px + Math.cos(a) * dist;
+        const sy = py + Math.sin(a) * dist;
+        const tail = 5 + sparkAlpha * 13;
+        ctx.globalAlpha = sparkAlpha;
+        ctx.strokeStyle = pickTone(p.tone);
+        ctx.lineWidth = i % 3 === 0 ? 2.4 : 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx - Math.cos(a) * tail, sy - Math.sin(a) * tail);
+        ctx.stroke();
+      }
+    } else if (anim === 'glass_shatter') {
+      // Crystal Voronoi shatter: spiderweb crack freeze -> two-tier tumbling jewel shards + micro-dust
+      const ghostA = clamp(0.65 - age * 0.14, 0.24, 0.65);
+      ctx.save();
+      ctx.globalAlpha = ghostA;
+      ctx.strokeStyle = onLight ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.68)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, r + 4.5, 0, TWO_PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      if (age < 0.13) {
+        const cp = age / 0.13;
+        const jitterX = Math.sin(age * 240) * 1.6 * cp;
+        const jitterY = Math.cos(age * 210) * 1.6 * cp;
+        drawGlow(px, py, r * 3.8, 0.72 * (1 - cp * 0.3));
+
+        // Spiderweb cracks shooting past edge
+        ctx.fillStyle = coreCol;
+        ctx.beginPath();
+        ctx.arc(px + jitterX, py + jitterY, r * (1 + cp * 0.16), 0, TWO_PI);
+        ctx.fill();
+
+        ctx.strokeStyle = contrastCol;
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 8; i++) {
+          const ca = (i / 8) * TWO_PI + ang * 0.5;
+          const reach = r * (0.7 + cp * 1.9);
+          ctx.beginPath();
+          ctx.moveTo(px + jitterX, py + jitterY);
+          ctx.lineTo(px + jitterX + Math.cos(ca + 0.18) * r * 0.55, py + jitterY + Math.sin(ca + 0.18) * r * 0.55);
+          ctx.lineTo(px + jitterX + Math.cos(ca) * reach, py + jitterY + Math.sin(ca) * reach);
+          ctx.stroke();
+        }
+        drawFourStar(px, py, r * (2.6 * cp + 0.8), 1.8, 0, hiCol, 0.9);
+      } else {
+        const dt = age - 0.1;
+        drawGlow(px, py, r * 3.2, clamp(0.55 - dt * 0.65, 0, 0.55));
+
+        // Fast crisp pressure ring
+        if (dt < 0.65) {
+          const rp = 1 - Math.pow(1 - dt / 0.65, 3);
+          ctx.globalAlpha = (1 - dt / 0.65) * 0.75;
+          ctx.strokeStyle = secCol;
+          ctx.lineWidth = 2.6 * (1 - dt / 0.65);
+          ctx.beginPath();
+          ctx.arc(px, py, r * (1.2 + rp * 5.2), 0, TWO_PI);
+          ctx.stroke();
+        }
+
+        // 20 faceted jewel shards across two velocity tiers
+        for (let i = 0; i < 20; i++) {
+          const p = pieces[i];
+          const fast = i < 10;
+          const dist = (1 - Math.exp(-dt * (fast ? p.drag : p.drag * 1.25))) * (p.speed * (fast ? 0.66 : 0.4)) + r * 0.3;
+          const sx = px + Math.cos(p.angle) * dist;
+          const sy = py + Math.sin(p.angle) * dist;
+          const scale = p.size * (fast ? 1.55 : 2.1);
+          const shardA = clamp(1 - Math.max(0, dt - 1.3) * 0.14, 0.42, 1);
+
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(p.rot + p.rotSpeed * Math.min(dt, 1.0) * 0.55);
+          ctx.globalAlpha = shardA;
+          ctx.beginPath();
+          for (let v = 0; v < p.verts.length; v++) {
+            const vx = p.verts[v].x * scale;
+            const vy = p.verts[v].y * scale * p.aspect;
+            if (v === 0) ctx.moveTo(vx, vy);
+            else ctx.lineTo(vx, vy);
+          }
+          ctx.closePath();
+          const fill = i % 4 === 0 ? coreCol : i % 4 === 1 ? priCol : i % 4 === 2 ? secCol : hiCol;
+          ctx.fillStyle = fill;
+          ctx.fill();
+          ctx.strokeStyle = onLight ? '#0F172A' : '#FFFFFF';
+          ctx.lineWidth = onLight ? 1.15 : 1.1;
+          ctx.stroke();
+
+          // Inner specular facet highlight line
+          ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(p.verts[0].x * scale * 0.6, p.verts[0].y * scale * p.aspect * 0.6);
+          ctx.lineTo(0, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Glittering diamond micro-dust
+        for (let i = 20; i < 36; i++) {
+          const p = pieces[i];
+          const dist = (1 - Math.exp(-dt * (p.drag * 0.85))) * (p.speed * 0.72) + r * 0.5;
+          drawFourStar(
+            px + Math.cos(p.angle) * dist,
+            py + Math.sin(p.angle) * dist,
+            2.6 + (p.size * 0.65),
+            0.9,
+            dt * 2 + p.rot,
+            i % 2 === 0 ? hiCol : secCol,
+            clamp(0.9 - dt * 0.25, 0.3, 0.9),
+          );
+        }
+      }
+    } else if (anim === 'void_implode') {
+      // Gravitational singularity: spiral suction ribbons -> dark blink -> accretion lens starburst detonation
+      if (age < 0.32) {
+        const p = age / 0.32;
+        const shrink =
+          p < 0.24
+            ? 1 + (p / 0.24) * 0.38
+            : Math.max(0.06, 1.38 * (1 - Math.pow((p - 0.24) / 0.76, 2.3)));
+
+        // 6 swirling logarithmic suction arcs rushing inward
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(age * 18);
+        for (let i = 0; i < 6; i++) {
+          const a0 = (i / 6) * TWO_PI;
+          ctx.strokeStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? priCol : hiCol;
+          ctx.globalAlpha = 0.85 * (1 - p * 0.25);
+          ctx.lineWidth = i % 2 === 0 ? 2.6 : 1.7;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * (4.1 - p * 3.1 + (i % 2) * 0.5), a0, a0 + 1.05);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // 18 debris motes dragged straight into the singularity
+        for (let i = 0; i < 18; i++) {
+          const pc = pieces[i];
+          const pull = Math.pow(p, 1.6);
+          const dist = r * (4.4 - pull * 4.1) * (0.7 + Math.abs(pc.gx) * 0.35);
+          const ma = pc.angle + pull * 2.2;
+          ctx.globalAlpha = 0.82;
+          ctx.fillStyle = pickTone(pc.tone);
+          ctx.beginPath();
+          ctx.arc(px + Math.cos(ma) * dist, py + Math.sin(ma) * dist, Math.max(1.2, 2.6 * (1 - pull * 0.5)), 0, TWO_PI);
+          ctx.fill();
+        }
+
+        // Collapsing hazard ring + white-hot/obsidian core
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 3;
+        ctx.globalAlpha = 0.94;
+        ctx.beginPath();
+        ctx.arc(px, py, r * (3.4 - p * 2.9), 0, TWO_PI);
+        ctx.stroke();
+
+        ctx.fillStyle = p > 0.7 ? hiCol : coreCol;
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(px, py, r * shrink, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        const post = age - 0.32;
+        const popE = 1 - Math.pow(1 - clamp(post / 0.5, 0, 1), 3.2);
+
+        drawGlow(px, py, r * (3.8 + Math.sin(age * 4) * 0.25), clamp(0.75 - post * 0.32, 0.3, 0.75));
+
+        // Relativistic horizontal accretion lens streak
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang * 0.35);
+        const streakLen = r * (5.6 - Math.min(post, 0.6) * 1.4);
+        ctx.fillStyle = hiCol;
+        ctx.globalAlpha = clamp(0.9 - post * 0.35, 0.35, 0.9);
+        ctx.beginPath();
+        ctx.moveTo(-streakLen, 0);
+        ctx.lineTo(0, -3.2);
+        ctx.lineTo(streakLen, 0);
+        ctx.lineTo(0, 3.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 2.9, r * 0.62, 0, 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
+
+        // Double expanding shockwave rings
+        const ringA = clamp(1 - post / 0.78, 0, 1);
+        if (ringA > 0.02) {
+          ctx.globalAlpha = ringA;
+          ctx.strokeStyle = hiCol;
+          ctx.lineWidth = 3.6 * ringA;
+          ctx.beginPath();
+          ctx.arc(px, py, r * (1 + popE * 5.8), 0, TWO_PI);
+          ctx.stroke();
+          ctx.strokeStyle = secCol;
+          ctx.lineWidth = 2.2 * ringA;
+          ctx.beginPath();
+          ctx.arc(px, py, r * (0.9 + popE * 4.1), 0, TWO_PI);
+          ctx.stroke();
+        }
+
+        // Sharp 8-point starburst behind spinning singularity core
+        drawFourStar(px, py, r * (3.8 + (1 - popE) * 4.2), 2.5, post * 0.32, coreCol, clamp(0.95 - post * 0.35, 0.45, 0.95));
+        drawFourStar(px, py, r * (2.6 + (1 - popE) * 2.8), 1.8, -post * 0.48 + Math.PI * 0.25, priCol, clamp(0.85 - post * 0.3, 0.4, 0.85));
+
+        // Jet-black singularity disc ringed with crisp photon halo
+        ctx.fillStyle = inkCol;
+        ctx.beginPath();
+        ctx.arc(px, py, r * 0.95, 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(px, py, r * 1.02, 0, TWO_PI);
+        ctx.stroke();
+        ctx.strokeStyle = onLight ? priCol : '#FFFFFF';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(px, py, r * 1.65, post * 1.2, post * 1.2 + TWO_PI);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    } else if (anim === 'pixel_dissolve') {
+      // Sweeping diagonal voxel cascade with pop-scale cubes, scan echoes & corner brackets
+      const step = 3.2;
+      const halfCells = Math.ceil(r / step);
+      let idx = 0;
+
+      // Dotted ghost ring + corner reticle brackets
+      const frameR = r + 14 + clamp(age, 0, 0.5) * 26;
+      ctx.save();
+      ctx.globalAlpha = clamp(0.65 - age * 0.14, 0.28, 0.65);
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, r + 4, 0, TWO_PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 4 crisp corner brackets framing disintegration zone
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 1.8;
+      const bL = 7;
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(px + sx * frameR, py + sy * (frameR - bL));
+          ctx.lineTo(px + sx * frameR, py + sy * frameR);
+          ctx.lineTo(px + sx * (frameR - bL), py + sy * frameR);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      for (let gx = -halfCells; gx <= halfCells; gx++) {
+        for (let gy = -halfCells; gy <= halfCells; gy++) {
+          const ox = gx * step;
+          const oy = gy * step;
+          if (ox * ox + oy * oy > (r + 1.4) * (r + 1.4)) continue;
+          const p = pieces[idx % pieces.length];
+          idx++;
+          const diagOrder = ((gx + gy) / (halfCells * 2) + 1) * 0.14;
+          const localAge = Math.max(0, age - diagOrder - p.delay * 0.6);
+          const moveP = clamp(localAge / 0.9, 0, 1);
+          const ease = 1 - Math.pow(1 - moveP, 2.7);
+          const driftX = ox + Math.cos(p.angle) * ease * (26 + p.speed * 0.28);
+          const driftY = oy + Math.sin(p.angle) * ease * (20 + p.speed * 0.24) - ease * (24 + p.size * 3.8);
+          const popScale = moveP > 0 && moveP < 0.22 ? 1.55 : 1 - ease * 0.28;
+          const vSize = Math.max(2, step * popScale);
+          const alpha = clamp(1 - Math.max(0, moveP - 0.6) * 1.15, 0.28, 1);
+
+          // Tiny echo trail rectangle for moving voxels
+          if (moveP > 0.08 && moveP < 0.72) {
+            ctx.globalAlpha = alpha * 0.35;
+            ctx.fillStyle = secCol;
+            ctx.fillRect(
+              Math.round(px + driftX - vSize * 0.5),
+              Math.round(py + driftY + 5 - vSize * 0.5),
+              Math.max(1.5, Math.round(vSize * 0.8)),
+              Math.max(1.5, Math.round(vSize * 0.8)),
+            );
+          }
+
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = moveP < 0.14 ? hiCol : moveP < 0.42 ? priCol : pickTone(p.tone);
+          ctx.fillRect(
+            Math.round(px + driftX - vSize * 0.5),
+            Math.round(py + driftY - vSize * 0.5),
+            Math.round(vSize),
+            Math.round(vSize),
+          );
+        }
+      }
+      drawGlow(px, py, r * 2.8, clamp(0.45 - age * 0.38, 0, 0.45));
+    } else if (anim === 'chromatic_glitch') {
+      // Violent 11-slice stepped signal tear, jagged horizontal glitch bars, RGB split halos & corrupted reticles
+      const steppedT = Math.floor(age * 24) / 24;
+      const chaos = clamp(1 - steppedT / 0.95, 0.28, 1);
+      const bands = 11;
+      const bandH = (r * 2.6) / bands;
+
+      // Triple RGB offset ghost rings
+      ctx.save();
+      ctx.globalAlpha = 0.65 * (0.55 + 0.45 * Math.sin(steppedT * 38));
+      ctx.strokeStyle = secCol;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(px - 8 * chaos, py - 2 * chaos, r + 5, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = priCol;
+      ctx.beginPath();
+      ctx.arc(px + 8 * chaos, py + 2 * chaos, r + 5, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+
+      for (let b = 0; b < bands; b++) {
+        const y0 = py - r * 1.3 + b * bandH;
+        const p = pieces[b];
+        const flicker = Math.sin(steppedT * 46 + b * 2.9);
+        const shift = (p.gx * 24 + flicker * 18) * chaos;
+        const gap = Math.abs(flicker) > 0.88 && age < 0.6 ? 0.28 : 1;
+
+        for (let pass = 0; pass < 3; pass++) {
+          const dx = pass === 0 ? -6.5 * chaos : pass === 1 ? 6.5 * chaos : 0;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(px - r * 5.5, y0, r * 11, bandH - 0.5);
+          ctx.clip();
+          ctx.globalAlpha = (pass === 2 ? 0.96 : 0.72) * gap;
+          ctx.fillStyle = pass === 0 ? secCol : pass === 1 ? priCol : coreCol;
+          ctx.beginPath();
+          ctx.arc(px + shift + dx, py, r * 1.04, 0, TWO_PI);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Full-width horizontal tear bars & digital signal dashes
+      for (let i = 0; i < 16; i++) {
+        const p = pieces[11 + i];
+        const side = i % 2 === 0 ? 1 : -1;
+        const bw = 10 + p.size * 5.8 * (0.45 + 0.55 * chaos);
+        const bx = px + side * (r * 0.6 + Math.abs(p.gx) * 44 * (0.35 + 0.65 * chaos)) - (side < 0 ? bw : 0);
+        const by = py + p.gy * r * 2.4;
+        ctx.globalAlpha = 0.84 * (0.45 + 0.55 * Math.cos(steppedT * 32 + i * 1.3));
+        ctx.fillStyle = i % 4 === 0 ? secCol : i % 4 === 1 ? priCol : i % 4 === 2 ? hiCol : coreCol;
+        ctx.fillRect(bx, by, bw, i < 5 ? 3.2 : 1.9);
+      }
+    } else if (anim === 'ink_splatter') {
+      // Calligraphic sumi-e burst: explosive crowned splash core + 28 tapered brush whip-streaks & droplets
+      const splatE = 1 - Math.pow(1 - clamp(age / 0.32, 0, 1), 3.6);
+      const nx = Math.cos(ang);
+      const ny = Math.sin(ang);
+
+      // Wide outer accent aura ring on initial slap
+      if (age < 0.5) {
+        const rp = 1 - Math.pow(1 - age / 0.5, 3);
+        ctx.globalAlpha = (1 - age / 0.5) * 0.65;
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 3 * (1 - age / 0.5);
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1.2 + rp * 4.4), 0, TWO_PI);
+        ctx.stroke();
+      }
+
+      // 28 outward brush whip-streaks & stuck droplets
+      for (let i = 0; i < 28; i++) {
+        const p = pieces[i];
+        const biasAngle = i < 12 ? ang + p.gx * 0.9 : p.angle;
+        const travel = (1 - Math.exp(-age * (p.drag + 1.5))) * (r * 1.65 + p.speed * 0.44);
+        const dx = px + Math.cos(biasAngle) * travel + nx * splatE * 5;
+        const dy = py + Math.sin(biasAngle) * travel + ny * splatE * 5;
+        const dropR = Math.max(1.5, p.size * (0.55 + 0.35 * splatE));
+
+        if (i < 16) {
+          ctx.strokeStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? priCol : inkCol;
+          ctx.lineWidth = dropR * 0.95;
+          ctx.lineCap = 'round';
+          ctx.globalAlpha = 0.92;
+          ctx.beginPath();
+          ctx.moveTo(px + Math.cos(biasAngle) * travel * 0.28, py + Math.sin(biasAngle) * travel * 0.28);
+          ctx.lineTo(dx, dy);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = i % 5 === 0 ? hiCol : i % 3 === 0 ? priCol : coreCol;
+        ctx.beginPath();
+        ctx.arc(dx, dy, dropR, 0, TWO_PI);
+        ctx.fill();
+      }
+
+      // Layered irregular crowned ink pool core
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.scale(1 + splatE * 0.85, 1 - splatE * 0.14);
+      ctx.fillStyle = priCol;
+      ctx.beginPath();
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * TWO_PI;
+        const lobe = r * (0.95 + 0.62 * Math.abs(Math.sin(i * 2.7 + 0.5)) * splatE);
+        if (i === 0) ctx.moveTo(Math.cos(a) * lobe, Math.sin(a) * lobe);
+        else ctx.lineTo(Math.cos(a) * lobe, Math.sin(a) * lobe);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.scale(0.76, 0.76);
+      ctx.fillStyle = inkCol;
+      ctx.fill();
+      // Specular liquid glint arcs
+      ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.65, -2.3, -1.1);
+      ctx.stroke();
+      ctx.restore();
+    } else if (anim === 'petal_scatter') {
+      // Blossom cyclone: twin-spiral wind ribbons + 28 fluttering layered petals + inner midribs
+      const swirlRingA = clamp(0.75 - age * 0.2, 0.24, 0.75);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(age * 0.65);
+      ctx.globalAlpha = swirlRingA;
+      for (let s = 0; s < 2; s++) {
+        ctx.strokeStyle = s === 0 ? priCol : hiCol;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let k = 0; k <= 24; k++) {
+          const frac = k / 24;
+          const ra = s * Math.PI + frac * Math.PI * 1.45;
+          const rr = r * (0.8 + frac * (3.6 + Math.min(age, 1.2) * 1.8));
+          if (k === 0) ctx.moveTo(Math.cos(ra) * rr, Math.sin(ra) * rr);
+          else ctx.lineTo(Math.cos(ra) * rr, Math.sin(ra) * rr);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      drawGlow(px, py, r * 3.1, clamp(0.55 - age * 0.35, 0.12, 0.55));
+
+      for (let i = 0; i < 28; i++) {
+        const p = pieces[i];
+        const tLocal = Math.max(0, age - p.delay * 0.55);
+        const breeze = 1 - Math.exp(-tLocal * 1.42);
+        const swirlAng = p.angle + breeze * p.swirl * 1.18;
+        const dist = breeze * (r * 3.2 + p.speed * 0.38) + tLocal * 6;
+        const wx = px + Math.cos(swirlAng) * dist;
+        const wy = py + Math.sin(swirlAng) * dist + Math.sin(age * 3.5 + p.rot) * 6 - tLocal * 4;
+        const sz = p.size * (i < 10 ? 1.85 : 1.25);
+        const flutter = 0.44 + 0.56 * Math.abs(Math.cos(age * 4.4 + p.rot));
+
+        drawMote(wx, wy, sz * 1.9, 0.28);
+        ctx.save();
+        ctx.translate(wx, wy);
+        ctx.rotate(p.rot + age * p.rotSpeed * 0.34);
+        ctx.scale(1, flutter);
+        ctx.globalAlpha = clamp(1 - Math.max(0, age - 1.6) * 0.12, 0.45, 0.98);
+        const fill = i % 4 === 0 ? priCol : i % 4 === 1 ? secCol : i % 4 === 2 ? hiCol : coreCol;
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.moveTo(0, -sz);
+        ctx.quadraticCurveTo(sz * 0.92, -sz * 0.1, 0, sz * 1.35);
+        ctx.quadraticCurveTo(-sz * 0.92, -sz * 0.1, 0, -sz);
+        ctx.closePath();
+        ctx.fill();
+        // Crisp inner petal midrib vein
+        ctx.strokeStyle = onLight ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.55)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(0, -sz * 0.72);
+        ctx.lineTo(0, sz * 0.95);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (anim === 'plasma_pop') {
+      // Arc-reactor overload: swelling shudder with 7 branching lightning bolts -> triple shockwave + 30 pin-sparks
+      if (age < 0.25) {
+        const p = age / 0.25;
+        const swell = 1 + p * 0.72;
+        const jx = Math.sin(age * 195) * 3.1 * p;
+        const jy = Math.cos(age * 225) * 3.1 * p;
+
+        drawGlow(px + jx, py + jy, r * (3.2 + p * 2.5), 0.52 + p * 0.45);
+        ctx.fillStyle = p > 0.72 ? hiCol : coreCol;
+        ctx.beginPath();
+        ctx.arc(px + jx, py + jy, r * swell, 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(px + jx, py + jy, r * swell + 2.8, 0, TWO_PI);
+        ctx.stroke();
+
+        // 7 branching zigzag Tesla bolts crawling out
+        for (let i = 0; i < 7; i++) {
+          const baseA = (i / 7) * TWO_PI + age * 24;
+          ctx.strokeStyle = i % 2 === 0 ? priCol : secCol;
+          ctx.lineWidth = 2.1;
+          ctx.beginPath();
+          for (let s = 0; s <= 5; s++) {
+            const sr = r * swell + s * 6.2;
+            const sa = baseA + (s % 2 === 0 ? 0.18 : -0.18);
+            const sx = px + jx + Math.cos(sa) * sr;
+            const sy = py + jy + Math.sin(sa) * sr;
+            if (s === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          }
+          ctx.stroke();
+        }
+      } else {
+        const post = age - 0.25;
+        const e = 1 - Math.pow(1 - clamp(post / 0.54, 0, 1), 3.3);
+
+        // Triple concentric plasma shockwave shells
+        const shellA = clamp(1 - post / 0.85, 0, 1);
+        if (shellA > 0.02) {
+          ctx.globalAlpha = shellA;
+          ctx.strokeStyle = coreCol;
+          ctx.lineWidth = 4.8 * shellA;
+          ctx.beginPath();
+          ctx.arc(px, py, r * (1.2 + e * 6.4), 0, TWO_PI);
+          ctx.stroke();
+          ctx.strokeStyle = priCol;
+          ctx.lineWidth = 3.1 * shellA;
+          ctx.beginPath();
+          ctx.arc(px, py, r * (1.0 + e * 4.8), 0, TWO_PI);
+          ctx.stroke();
+          ctx.strokeStyle = secCol;
+          ctx.lineWidth = 2 * shellA;
+          ctx.beginPath();
+          ctx.arc(px, py, r * (0.9 + e * 3.4), 0, TWO_PI);
+          ctx.stroke();
+        }
+
+        // Charred pulsing filament core + residual jumping arcs
+        drawGlow(px, py, r * 2.8, clamp(0.5 - post * 0.2, 0.22, 0.5));
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 2.4;
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        ctx.arc(px, py, r * 1.05, 0, TWO_PI);
+        ctx.stroke();
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(px, py, r * 0.68, post * 1.5, post * 1.5 + TWO_PI);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 30 blazing electric pin-sparks
+        for (let i = 0; i < 30; i++) {
+          const p = pieces[i];
+          const dist = r * 0.95 + (1 - Math.exp(-post * (p.drag + 0.95))) * (p.speed * 0.68);
+          const sx = px + Math.cos(p.angle) * dist;
+          const sy = py + Math.sin(p.angle) * dist;
+          const tail = 4 + clamp(1 - post / 0.9, 0, 1) * 14;
+          ctx.globalAlpha = clamp(1 - Math.max(0, post - 1.1) * 0.2, 0.36, 1);
+          ctx.strokeStyle = pickTone(p.tone);
+          ctx.lineWidth = i % 3 === 0 ? 2.2 : 1.4;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - Math.cos(p.angle) * tail, sy - Math.sin(p.angle) * tail);
+          ctx.stroke();
+        }
+      }
+    } else if (anim === 'solar_eclipse') {
+      // NEW: Total Eclipse — jet-black corona moon, 18 solar flare rays, sweeping prominences & diamond-ring glint
+      const e = 1 - Math.pow(1 - clamp(age / 0.55, 0, 1), 3);
+      const flareScale = 1 + e * 0.55;
+      const raySpin = age * 0.22;
+
+      drawGlow(px, py, r * 4.4, clamp(0.72 - age * 0.14, 0.32, 0.72));
+
+      // Expanding totality wave
+      if (age < 0.9) {
+        const tp = 1 - Math.pow(1 - age / 0.9, 3);
+        ctx.globalAlpha = (1 - age / 0.9) * 0.85;
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 3.2 * (1 - age / 0.9);
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1.2 + tp * 5.8), 0, TWO_PI);
+        ctx.stroke();
+      }
+
+      // 18 sweeping tapered corona rays around the eclipse disc
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(raySpin);
+      for (let i = 0; i < 18; i++) {
+        const ra = (i / 18) * TWO_PI;
+        const p = pieces[i];
+        const rayLen = r * (i % 3 === 0 ? 4.4 : i % 2 === 0 ? 3.2 : 2.3) * flareScale * (0.85 + Math.sin(age * 3 + p.rot) * 0.15);
+        const halfW = i % 3 === 0 ? 0.14 : 0.085;
+        ctx.fillStyle = i % 3 === 0 ? hiCol : i % 2 === 0 ? priCol : secCol;
+        ctx.globalAlpha = clamp(0.88 - age * 0.1, 0.5, 0.88);
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ra - halfW) * r * 1.15, Math.sin(ra - halfW) * r * 1.15);
+        ctx.lineTo(Math.cos(ra) * rayLen, Math.sin(ra) * rayLen);
+        ctx.lineTo(Math.cos(ra + halfW) * r * 1.15, Math.sin(ra + halfW) * r * 1.15);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Blazing chromosphere ring + jet-black moon disc
+      ctx.strokeStyle = hiCol;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 1.38, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 1.56, 0, TWO_PI);
+      ctx.stroke();
+
+      ctx.fillStyle = inkCol;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 1.28, 0, TWO_PI);
+      ctx.fill();
+
+      // Sweeping orbital crescent halo
+      ctx.strokeStyle = onLight ? priCol : '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.25, -Math.PI * 0.72 + age * 0.3, Math.PI * 0.18 + age * 0.3);
+      ctx.stroke();
+
+      // Iconic diamond-ring lens glint on rim
+      const da = -Math.PI * 0.25 + clamp(age * 0.16, 0, 0.35);
+      const dx = px + Math.cos(da) * r * 1.36;
+      const dy = py + Math.sin(da) * r * 1.36;
+      drawFourStar(dx, dy, r * (2.6 + Math.sin(age * 5) * 0.45), 2.3, 0, onLight ? hiCol : '#FFFFFF', 0.96);
+      drawFourStar(dx, dy, r * 1.5, 1.4, Math.PI * 0.25, priCol, 0.85);
+    } else if (anim === 'origami_fold') {
+      // NEW: Kinetic Origami — flattens along crease cross, unfolds into 16 crisp duo-tone paper shards spiraling out
+      const creaseE = 1 - Math.pow(1 - clamp(age / 0.68, 0, 1), 3);
+
+      // Hairline crease guide lines radiating from center
+      ctx.save();
+      ctx.globalAlpha = clamp(0.65 - age * 0.16, 0.22, 0.65);
+      ctx.strokeStyle = onLight ? 'rgba(15,23,42,0.3)' : 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 4]);
+      for (let i = 0; i < 6; i++) {
+        const ca = (i / 6) * TWO_PI + ang * 0.25;
+        ctx.beginPath();
+        ctx.moveTo(px + Math.cos(ca) * r * 0.6, py + Math.sin(ca) * r * 0.6);
+        ctx.lineTo(px + Math.cos(ca) * r * (2.4 + creaseE * 3.2), py + Math.sin(ca) * r * (2.4 + creaseE * 3.2));
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // 16 faceted duo-tone folded paper triangles/kites catching light & shadow
+      for (let i = 0; i < 16; i++) {
+        const p = pieces[i];
+        const tLocal = Math.max(0, age - p.delay * 0.48);
+        const glide = 1 - Math.exp(-tLocal * 1.75);
+        const sa = p.angle + glide * p.swirl * 0.55;
+        const dist = glide * (r * 3.4 + p.speed * 0.36) + tLocal * 5;
+        const ox = px + Math.cos(sa) * dist;
+        const oy = py + Math.sin(sa) * dist;
+        const sz = (i < 8 ? 10 : 7.2) + p.size * 0.8;
+        const foldFlap = 0.38 + 0.62 * Math.abs(Math.cos(age * 3.4 + p.rot));
+
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(sa + Math.PI * 0.5 + Math.sin(age * 2.5 + p.rot) * 0.25);
+        ctx.scale(foldFlap, 1);
+        ctx.globalAlpha = clamp(1 - Math.max(0, age - 1.5) * 0.1, 0.5, 1);
+
+        // Left lit facet
+        ctx.fillStyle = i % 3 === 0 ? (onLight ? '#E2E8F0' : '#FFFFFF') : i % 3 === 1 ? priCol : secCol;
+        ctx.beginPath();
+        ctx.moveTo(0, -sz);
+        ctx.lineTo(-sz * 0.72, sz * 0.55);
+        ctx.lineTo(0, sz * 0.15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = onLight ? '#0F172A' : '#FFFFFF';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        // Right shaded fold facet
+        ctx.fillStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? inkCol : hiCol;
+        ctx.beginPath();
+        ctx.moveTo(0, -sz);
+        ctx.lineTo(sz * 0.72, sz * 0.55);
+        ctx.lineTo(0, sz * 0.15);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (anim === 'quantum_bloom') {
+      // NEW: Sacred-geometry lotus nova — 3 counter-rotating petal/blade rings, compass ring & constellation nodes
+      const pop = 1 - Math.pow(1 - clamp(age / 0.62, 0, 1), 3.2);
+      const breathe = 1 + Math.sin(age * 2.4) * 0.04;
+      const outerR = r * (0.9 + pop * 3.8) * breathe;
+      const innerR = r * (0.6 + pop * 2.35) * breathe;
+
+      // Expanding harmonic ripple rings
+      for (let w = 0; w < 2; w++) {
+        const wa = clamp(0.75 - (age - w * 0.18) * 0.45, 0.14, 0.75);
+        if (age > w * 0.18) {
+          ctx.save();
+          ctx.globalAlpha = wa;
+          ctx.strokeStyle = w === 0 ? priCol : secCol;
+          ctx.lineWidth = w === 0 ? 1.8 : 1.2;
+          ctx.beginPath();
+          ctx.arc(px, py, outerR * (1.12 + w * 0.25), 0, TWO_PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Outer tier: 6 sweeping pointed lotus petals
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(age * 0.28);
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i / 6) * TWO_PI);
+        ctx.globalAlpha = clamp(0.9 - age * 0.06, 0.55, 0.9);
+        ctx.fillStyle = i % 2 === 0 ? priCol : secCol;
+        ctx.beginPath();
+        ctx.moveTo(0, -r * 0.4);
+        ctx.quadraticCurveTo(outerR * 0.36, -outerR * 0.55, 0, -outerR);
+        ctx.quadraticCurveTo(-outerR * 0.36, -outerR * 0.55, 0, -r * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = onLight ? coreCol : '#FFFFFF';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // Middle tier: 8 crisp counter-rotating diamond blades
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(-age * 0.45);
+      for (let i = 0; i < 8; i++) {
+        ctx.save();
+        ctx.rotate((i / 8) * TWO_PI);
+        ctx.fillStyle = i % 2 === 0 ? coreCol : hiCol;
+        ctx.globalAlpha = 0.92;
+        ctx.beginPath();
+        ctx.moveTo(0, -innerR * 0.32);
+        ctx.lineTo(innerR * 0.18, -innerR * 0.68);
+        ctx.lineTo(0, -innerR);
+        ctx.lineTo(-innerR * 0.18, -innerR * 0.68);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 6 orbiting constellation micro-nodes connected by hairline tethers
+      const nodeRing = outerR * 1.24;
+      ctx.save();
+      ctx.strokeStyle = onLight ? 'rgba(15,23,42,0.28)' : 'rgba(255,255,255,0.42)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i <= 6; i++) {
+        const na = (i / 6) * TWO_PI + age * 0.38;
+        const nx = px + Math.cos(na) * nodeRing;
+        const ny = py + Math.sin(na) * nodeRing;
+        if (i === 0) ctx.moveTo(nx, ny);
+        else ctx.lineTo(nx, ny);
+      }
+      ctx.stroke();
+      for (let i = 0; i < 6; i++) {
+        const na = (i / 6) * TWO_PI + age * 0.38;
+        const nx = px + Math.cos(na) * nodeRing;
+        const ny = py + Math.sin(na) * nodeRing;
+        ctx.fillStyle = i % 2 === 0 ? hiCol : priCol;
+        ctx.beginPath();
+        ctx.arc(nx, ny, 3.2, 0, TWO_PI);
+        ctx.fill();
+        drawFourStar(nx, ny, 6.2, 1.1, age, coreCol, 0.85);
+      }
+      ctx.restore();
+
+      // Crisp jewel center core
+      drawGlow(px, py, r * 2.4, 0.55);
+      ctx.fillStyle = onLight ? '#FFFFFF' : '#050714';
+      ctx.beginPath();
+      ctx.arc(px, py, r * 0.58, 0, TWO_PI);
+      ctx.fill();
+      ctx.strokeStyle = hiCol;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    } else if (anim === 'supernova_ring') {
+      // NEW 12: Tilted 3D double equatorial shock-rings + blazing cross-flare + 28 flaring nebula sparks
+      if (age < 0.13) {
+        const cp = age / 0.13;
+        drawGlow(px, py, r * (2.6 + cp * 2.4), 0.65);
+        ctx.fillStyle = cp > 0.7 ? hiCol : coreCol;
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1 - cp * 0.36), 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = priCol;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(px, py, r * (1.8 - cp * 0.8), 0, TWO_PI);
+        ctx.stroke();
+      } else {
+        const post = age - 0.13;
+        const e = 1 - Math.pow(1 - clamp(post / 0.68, 0, 1), 3.3);
+        drawGlow(px, py, r * 4.4, clamp(0.75 - post * 0.25, 0.25, 0.75));
+
+        // Double tilted 3D shockwave ellipses
+        for (let tIdx = 0; tIdx < 2; tIdx++) {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(ang + (tIdx === 0 ? -0.35 : 0.62));
+          ctx.globalAlpha = clamp(0.95 - post * 0.2, 0.45, 0.95);
+          ctx.strokeStyle = tIdx === 0 ? priCol : secCol;
+          ctx.lineWidth = tIdx === 0 ? 4.2 : 2.8;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * (1.3 + e * 5.2), r * (0.45 + e * 1.65), 0, 0, TWO_PI);
+          ctx.stroke();
+          ctx.strokeStyle = hiCol;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * (1.1 + e * 4.4), r * (0.35 + e * 1.3), 0, 0, TWO_PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Blazing supernova cross-flare
+        drawFourStar(px, py, r * (3.8 + (1 - e) * 3.8), 2.8, age * 0.18, hiCol, clamp(0.95 - post * 0.3, 0.45, 0.95));
+        drawFourStar(px, py, r * (2.5 + (1 - e) * 2.4), 1.7, -age * 0.28 + Math.PI * 0.25, coreCol, 0.9);
+
+        // 28 flaring ember arcs radiating outward
+        for (let i = 0; i < 28; i++) {
+          const p = pieces[i];
+          const dist = (1 - Math.exp(-post * (p.drag * 0.95))) * (r * 1.8 + p.speed * 0.56);
+          const ex = px + Math.cos(p.angle) * dist;
+          const ey = py + Math.sin(p.angle) * dist;
+          ctx.globalAlpha = clamp(1 - Math.max(0, post - 1.2) * 0.16, 0.38, 1);
+          ctx.fillStyle = pickTone(p.tone);
+          ctx.beginPath();
+          ctx.arc(ex, ey, Math.max(1.4, p.size * 0.72), 0, TWO_PI);
+          ctx.fill();
+        }
+      }
+    } else if (anim === 'chain_snap') {
+      // NEW 13: Interlocking cross-chains rattle taut under tension -> violently snap & fling spinning links
+      const snapAt = 0.24;
+      if (age < snapAt) {
+        const tp = age / snapAt;
+        const rattleX = Math.sin(age * 210) * tp * 2.4;
+        const rattleY = Math.cos(age * 240) * tp * 2.4;
+        ctx.fillStyle = coreCol;
+        ctx.beginPath();
+        ctx.arc(px + rattleX, py + rattleY, r * (1 + tp * 0.18), 0, TWO_PI);
+        ctx.fill();
+
+        // Crossed tension chain links wrapping around orb
+        for (let c = 0; c < 2; c++) {
+          ctx.save();
+          ctx.translate(px + rattleX, py + rattleY);
+          ctx.rotate(ang + (c === 0 ? 0.65 : -0.65));
+          for (let l = -3; l <= 3; l++) {
+            const lx = l * 9.5;
+            ctx.strokeStyle = Math.abs(l) <= 1 ? hiCol : priCol;
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.ellipse(lx, 0, 5.5, l % 2 === 0 ? 3.2 : 1.5, 0, 0, TWO_PI);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      } else {
+        const post = age - snapAt;
+        drawGlow(px, py, r * 3.4, clamp(0.65 - post * 0.45, 0.18, 0.65));
+
+        // Central fractured anchor mark
+        ctx.strokeStyle = secCol;
+        ctx.lineWidth = 2.2;
+        ctx.globalAlpha = clamp(0.9 - post * 0.35, 0.32, 0.9);
+        ctx.beginPath();
+        ctx.arc(px, py, r * (0.9 + Math.min(post, 0.5) * 1.4), 0, TWO_PI);
+        ctx.stroke();
+
+        // 16 spinning broken chain links flung outward
+        for (let i = 0; i < 16; i++) {
+          const p = pieces[i];
+          const dist = (1 - Math.exp(-post * (p.drag * 0.95))) * (r * 1.6 + p.speed * 0.54);
+          const lx = px + Math.cos(p.angle) * dist;
+          const ly = py + Math.sin(p.angle) * dist;
+          ctx.save();
+          ctx.translate(lx, ly);
+          ctx.rotate(p.rot + post * p.rotSpeed * 0.7);
+          ctx.globalAlpha = clamp(1 - Math.max(0, post - 1.3) * 0.14, 0.45, 1);
+          ctx.strokeStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? priCol : secCol;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 7.2, 3.8, 0, i % 2 === 0 ? 0.3 : 0, i % 2 === 0 ? TWO_PI - 0.3 : TWO_PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 14 hot metallic spark needles
+        for (let i = 16; i < 30; i++) {
+          const p = pieces[i];
+          const dist = (1 - Math.exp(-post * (p.drag + 0.6))) * (r * 2 + p.speed * 0.62);
+          const sx = px + Math.cos(p.angle) * dist;
+          const sy = py + Math.sin(p.angle) * dist;
+          ctx.globalAlpha = clamp(1 - post * 0.9, 0.25, 1);
+          ctx.strokeStyle = hiCol;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - Math.cos(p.angle) * 9, sy - Math.sin(p.angle) * 9);
+          ctx.stroke();
+        }
+      }
+    } else if (anim === 'vapor_evap') {
+      // NEW 14: Superheated evaporation — boiling scorch ring + rising layered geometric smoke puffs & steam ribbons
+      const boil = clamp(age / 0.5, 0, 1);
+
+      // Scorch base ring lingering beneath rising vapor
+      ctx.strokeStyle = secCol;
+      ctx.lineWidth = 2.2;
+      ctx.globalAlpha = clamp(0.85 - age * 0.2, 0.28, 0.85);
+      ctx.beginPath();
+      ctx.ellipse(px, py + r * 0.65, r * (1.3 + boil * 0.85), r * 0.38, 0, 0, TWO_PI);
+      ctx.stroke();
+
+      // 18 rising expanding geometric smoke puffs drifting upward
+      for (let i = 0; i < 18; i++) {
+        const p = pieces[i];
+        const tLoc = Math.max(0, age - p.delay * 0.7);
+        const rise = tLoc * (28 + p.speed * 0.24);
+        const sway = Math.sin(age * 3.8 + p.rot) * (8 + tLoc * 14);
+        const vx = px + p.gx * r * 1.4 + sway;
+        const vy = py - rise + p.gy * r * 0.6;
+        const puffR = Math.max(2.5, (p.size * 1.1 + tLoc * 12) * clamp(1 - tLoc * 0.22, 0.35, 1));
+        ctx.globalAlpha = clamp(0.82 - tLoc * 0.3, 0.16, 0.82);
+        ctx.fillStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? priCol : secCol;
+        ctx.beginPath();
+        ctx.arc(vx, vy, puffR, 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = onLight ? 'rgba(255,255,255,0.65)' : 'rgba(255,255,255,0.35)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // 4 curled rising steam ribbons
+      ctx.lineCap = 'round';
+      for (let s = 0; s < 4; s++) {
+        const baseX = px + (s - 1.5) * 9;
+        ctx.strokeStyle = s % 2 === 0 ? hiCol : priCol;
+        ctx.lineWidth = 1.8;
+        ctx.globalAlpha = clamp(0.85 - age * 0.25, 0.22, 0.85);
+        ctx.beginPath();
+        for (let k = 0; k <= 12; k++) {
+          const frac = k / 12;
+          const sy = py - frac * (r * 4.8 + age * 18);
+          const sx = baseX + Math.sin(frac * 5.2 - age * 4.5 + s) * 8;
+          if (k === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+    } else if (anim === 'chrono_rewind') {
+      // NEW 15: Clockface time-fracture — ticking radial dial whips backward leaving 4 ghost orb echoes
+      const e = 1 - Math.pow(1 - clamp(age / 0.52, 0, 1), 3);
+      const dialR = r * (1.8 + e * 2.5);
+
+      // Clock dial outer ring & 12 crisp hour ticks
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.88;
+      ctx.beginPath();
+      ctx.arc(0, 0, dialR, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, dialR * 0.78, -age * 1.4, -age * 1.4 + TWO_PI);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (let i = 0; i < 12; i++) {
+        const ta = (i / 12) * TWO_PI;
+        const inner = i % 3 === 0 ? dialR * 0.78 : dialR * 0.88;
+        ctx.strokeStyle = i % 3 === 0 ? hiCol : coreCol;
+        ctx.lineWidth = i % 3 === 0 ? 2.4 : 1.3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ta) * inner, Math.sin(ta) * inner);
+        ctx.lineTo(Math.cos(ta) * (dialR - 1.5), Math.sin(ta) * (dialR - 1.5));
+        ctx.stroke();
+      }
+
+      // Whipping clock hands spinning backward
+      const handSpin = -Math.pow(clamp(age / 0.7, 0, 1), 0.7) * Math.PI * 5.2 - age * 0.6;
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(handSpin) * dialR * 0.72, Math.sin(handSpin) * dialR * 0.72);
+      ctx.stroke();
+      ctx.strokeStyle = hiCol;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(handSpin * 0.25) * dialR * 0.5, Math.sin(handSpin * 0.25) * dialR * 0.5);
+      ctx.stroke();
+      ctx.restore();
+
+      // 4 trailing ghost orb echoes spiraling backward along time-arc
+      for (let g = 3; g >= 0; g--) {
+        const ga = -age * 4.2 + g * 0.62;
+        const gr = r * (0.4 + g * 0.72 * e);
+        ctx.globalAlpha = (1 - g * 0.22) * 0.78;
+        ctx.fillStyle = g === 0 ? coreCol : g % 2 === 1 ? priCol : secCol;
+        ctx.beginPath();
+        ctx.arc(px + Math.cos(ga) * gr, py + Math.sin(ga) * gr, r * (0.72 - g * 0.11), 0, TWO_PI);
+        ctx.fill();
+      }
+    } else if (anim === 'prism_split') {
+      // NEW 16: Faceted triangular prism refracting an impact beam into 7 rainbow spectral rays + ghost orbs
+      const e = 1 - Math.pow(1 - clamp(age / 0.48, 0, 1), 3);
+      const spectrum = ['#EF4444', '#F97316', '#EAB308', '#22C55E', '#06B6D4', '#3B82F6', '#A855F7'];
+
+      // Incoming razor white/ink beam from left
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 3.2 * (1 - e * 0.35);
+      ctx.globalAlpha = clamp(0.95 - age * 0.28, 0.35, 0.95);
+      ctx.beginPath();
+      ctx.moveTo(-r * 6.5, 0);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+
+      // 7 fanned rainbow spectral rays & tumbling ghost orbs shooting right
+      for (let i = 0; i < 7; i++) {
+        const spread = (i - 3) * 0.17 * e;
+        const rayLen = r * (2.6 + e * 4.6);
+        ctx.strokeStyle = spectrum[i];
+        ctx.lineWidth = 2.6;
+        ctx.globalAlpha = 0.92;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(spread) * rayLen, Math.sin(spread) * rayLen);
+        ctx.stroke();
+
+        ctx.fillStyle = spectrum[i];
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        ctx.arc(Math.cos(spread) * rayLen * 0.82, Math.sin(spread) * rayLen * 0.82, 3.6 + (1 - Math.abs(i - 3) * 0.25), 0, TWO_PI);
+        ctx.fill();
+      }
+
+      // Faceted center triangular prism
+      const pr = r * (1.35 + e * 0.35);
+      ctx.rotate(Math.sin(age * 1.5) * 0.08);
+      ctx.fillStyle = onLight ? 'rgba(255,255,255,0.88)' : 'rgba(15,23,42,0.88)';
+      ctx.beginPath();
+      for (let v = 0; v < 3; v++) {
+        const va = (v / 3) * TWO_PI - Math.PI * 0.5;
+        if (v === 0) ctx.moveTo(Math.cos(va) * pr, Math.sin(va) * pr);
+        else ctx.lineTo(Math.cos(va) * pr, Math.sin(va) * pr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    } else if (anim === 'magnetic_rip') {
+      // NEW 17: Opposing N/S polarity yanks orb apart across elastic curved flux lines before snapping free
+      const ripAt = 0.26;
+      const pullP = clamp(age / ripAt, 0, 1);
+      const sep = age < ripAt ? pullP * r * 2.1 : r * 2.1 + (1 - Math.exp(-(age - ripAt) * 4.5)) * r * 2.6;
+      const nx = Math.cos(ang);
+      const ny = Math.sin(ang);
+
+      // Curved dipole flux field lines arching between N and S lobes
+      const fluxA = age < ripAt ? 0.92 : clamp(0.95 - (age - ripAt) * 0.65, 0.25, 0.95);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.globalAlpha = fluxA;
+      for (let f = -2; f <= 2; f++) {
+        const bow = f * (14 + (age < ripAt ? pullP * 14 : 24));
+        ctx.strokeStyle = f === 0 ? hiCol : f < 0 ? priCol : secCol;
+        ctx.lineWidth = f === 0 ? (age < ripAt ? 3.2 : 1.2) : 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-sep, 0);
+        ctx.quadraticCurveTo(0, bow, sep, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // North & South stretched polarity lobes with rings
+      for (let side = -1; side <= 1; side += 2) {
+        const lx = px + nx * sep * side;
+        const ly = py + ny * sep * side;
+        const col = side < 0 ? priCol : secCol;
+        ctx.save();
+        ctx.translate(lx, ly);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.88, 0, TWO_PI);
+        ctx.fill();
+        ctx.strokeStyle = coreCol;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Crisp dipole ring wave radiating off each separated lobe
+        if (age >= ripAt) {
+          const rp = clamp((age - ripAt) / 0.6, 0, 1);
+          ctx.globalAlpha = 1 - rp;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.4 * (1 - rp);
+          ctx.beginPath();
+          ctx.arc(0, 0, r * (1 + rp * 2.8), 0, TWO_PI);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    } else if (anim === 'crystal_freeze') {
+      // NEW 18: Flash-freezes into ornate 6-point snowflake spire -> cracks into drifting frost hexagons
+      const growE = 1 - Math.pow(1 - clamp(age / 0.34, 0, 1), 3.4);
+      const crackP = clamp((age - 0.32) / 0.65, 0, 1);
+      const armLen = r * (1.2 + growE * 3.8);
+
+      // Ornate 6-pointed geometric frost snowflake spire
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang * 0.25 + crackP * 0.14);
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i / 6) * TWO_PI);
+        const shift = crackP * 14;
+        ctx.globalAlpha = clamp(0.95 - crackP * 0.35, 0.42, 0.95);
+        ctx.strokeStyle = i % 2 === 0 ? priCol : secCol;
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, -shift);
+        ctx.lineTo(0, -armLen - shift);
+        ctx.stroke();
+
+        // Branching chevron ice needles along each arm
+        for (let b = 1; b <= 2; b++) {
+          const by = -armLen * (0.42 + b * 0.24) - shift;
+          const bl = r * (0.9 - b * 0.2) * growE;
+          ctx.strokeStyle = b === 1 ? coreCol : hiCol;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, by);
+          ctx.lineTo(-bl, by + bl * 0.65);
+          ctx.moveTo(0, by);
+          ctx.lineTo(bl, by + bl * 0.65);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 12 drifting frost hexagons scattering outward
+      for (let i = 0; i < 12; i++) {
+        const p = pieces[i];
+        const dist = crackP * (r * 2.4 + p.speed * 0.34);
+        const hx = px + Math.cos(p.angle) * (r * 1.1 + dist);
+        const hy = py + Math.sin(p.angle) * (r * 1.1 + dist);
+        const hs = 3.2 + p.size * 0.85;
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.rotate(p.rot + age * 1.4);
+        ctx.globalAlpha = clamp(0.9 - crackP * 0.35, 0.35, 0.9);
+        ctx.fillStyle = i % 3 === 0 ? (onLight ? '#E0F2FE' : '#FFFFFF') : i % 3 === 1 ? secCol : priCol;
+        ctx.beginPath();
+        for (let v = 0; v < 6; v++) {
+          const va = (v / 6) * TWO_PI;
+          if (v === 0) ctx.moveTo(Math.cos(va) * hs, Math.sin(va) * hs);
+          else ctx.lineTo(Math.cos(va) * hs, Math.sin(va) * hs);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = coreCol;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (anim === 'black_hole') {
+      // NEW 19: Gargantua gravitational singularity — bent Einstein ring, tilted swirling accretion disc & spaghettified debris
+      const e = 1 - Math.pow(1 - clamp(age / 0.65, 0, 1), 3);
+      const discR = r * (2.6 + e * 2.2);
+
+      // Rear bent gravitational lensing halo
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang * 0.25);
+      ctx.strokeStyle = hiCol;
+      ctx.lineWidth = 3.2;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (1.7 + e * 0.4), Math.PI, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (2.0 + e * 0.5), 0.15, Math.PI - 0.15);
+      ctx.stroke();
+
+      // Tilted swirling accretion disc bands
+      for (let b = 0; b < 3; b++) {
+        ctx.strokeStyle = b === 0 ? hiCol : b === 1 ? priCol : secCol;
+        ctx.lineWidth = 4.2 - b * 1.05;
+        ctx.globalAlpha = 0.86 - b * 0.18;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, discR * (0.72 + b * 0.2), r * (0.48 + b * 0.22), 0, 0, TWO_PI);
+        ctx.stroke();
+      }
+
+      // Orbiting spaghettified matter streaks spiraling inward
+      for (let i = 0; i < 14; i++) {
+        const p = pieces[i];
+        const oa = p.angle + age * (2.2 + (i % 3) * 0.65);
+        const rx = discR * (0.58 + (i % 4) * 0.14);
+        const ry = rx * 0.28;
+        ctx.strokeStyle = pickTone(p.tone);
+        ctx.lineWidth = 1.8;
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, oa, oa + 0.38);
+        ctx.stroke();
+      }
+
+      // Jet-black event horizon disc with crisp photon Einstein rim
+      ctx.fillStyle = inkCol;
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.25, 0, TWO_PI);
+      ctx.fill();
+      ctx.strokeStyle = onLight ? hiCol : '#FFFFFF';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    } else if (anim === 'meteor_impact') {
+      // NEW 20: Blazing diagonal meteor strike -> ground crater fissures, billowing smoke plumes & molten parabolic chunks
+      const hitAt = 0.16;
+      if (age < hitAt) {
+        const mp = age / hitAt;
+        const mx = px + (1 - mp) * r * 6.5;
+        const my = py - (1 - mp) * r * 6.5;
+        ctx.strokeStyle = hiCol;
+        ctx.lineWidth = 6.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(mx + r * 3.5, my - r * 3.5);
+        ctx.lineTo(mx, my);
+        ctx.stroke();
+        ctx.fillStyle = coreCol;
+        ctx.beginPath();
+        ctx.arc(mx, my, r * 0.95, 0, TWO_PI);
+        ctx.fill();
+        ctx.fillStyle = priCol;
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        const post = age - hitAt;
+        const e = 1 - Math.pow(1 - clamp(post / 0.52, 0, 1), 3);
+        drawGlow(px, py, r * 4.4, clamp(0.78 - post * 0.35, 0.22, 0.78));
+
+        // Ground crater radial shock fissures
+        ctx.save();
+        ctx.translate(px, py + r * 0.35);
+        ctx.scale(1, 0.42);
+        ctx.strokeStyle = inkCol;
+        ctx.lineWidth = 2.2;
+        ctx.globalAlpha = clamp(0.95 - post * 0.25, 0.45, 0.95);
+        ctx.beginPath();
+        ctx.arc(0, 0, r * (1.5 + e * 2.6), 0, TWO_PI);
+        ctx.stroke();
+        for (let i = 0; i < 8; i++) {
+          const fa = (i / 8) * TWO_PI + 0.2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(fa) * r * 1.1, Math.sin(fa) * r * 1.1);
+          ctx.lineTo(Math.cos(fa + 0.14) * r * (2.6 + e * 2.2), Math.sin(fa + 0.14) * r * (2.6 + e * 2.2));
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Billowing smoke plume puffs
+        for (let i = 0; i < 12; i++) {
+          const p = pieces[i];
+          const pr = r * (0.6 + e * 1.15) * (0.7 + (i % 3) * 0.22);
+          const sx = px + Math.cos(p.angle) * (e * (r * 1.8 + p.speed * 0.18));
+          const sy = py + Math.sin(p.angle) * (e * r * 1.1) - post * 16;
+          ctx.globalAlpha = clamp(0.75 - post * 0.28, 0.18, 0.75);
+          ctx.fillStyle = i % 3 === 0 ? coreCol : i % 3 === 1 ? priCol : secCol;
+          ctx.beginPath();
+          ctx.arc(sx, sy, pr, 0, TWO_PI);
+          ctx.fill();
+        }
+
+        // Molten rock chunks flying on parabolic arcs
+        for (let i = 12; i < 28; i++) {
+          const p = pieces[i];
+          const vx = Math.cos(-Math.PI * 0.15 - Math.abs(p.gx) * Math.PI * 0.7) * (40 + p.speed * 0.45);
+          const vy = -Math.abs(Math.sin(p.angle)) * (110 + p.speed * 0.38) - 45;
+          const rx = px + vx * Math.min(post, 1.1);
+          const ry = py + vy * Math.min(post, 1.1) + 190 * Math.pow(Math.min(post, 1.1), 2);
+          ctx.globalAlpha = clamp(1 - post * 0.55, 0.3, 1);
+          ctx.fillStyle = i % 2 === 0 ? hiCol : priCol;
+          ctx.fillRect(rx - 2.6, ry - 2.6, 5.2, 5.2);
+        }
+      }
+    } else if (anim === 'portal_warp') {
+      // NEW 21: Spinning counter-rotating concentric warp portal swallowing an elongated orb ribbon
+      const e = 1 - Math.pow(1 - clamp(age / 0.55, 0, 1), 3);
+      const shrink = clamp(1 - (age - 0.18) / 0.45, 0, 1);
+      const portalR = r * (2.6 * e + 0.6) * (age > 0.75 ? clamp(1 - (age - 0.75) * 0.18, 0.72, 1) : 1);
+
+      ctx.save();
+      ctx.translate(px, py);
+      // 4 counter-rotating segmented vortex arcs
+      for (let i = 0; i < 4; i++) {
+        const dir = i % 2 === 0 ? 1 : -1;
+        ctx.save();
+        ctx.rotate(age * (2.6 + i * 0.9) * dir);
+        ctx.strokeStyle = i % 2 === 0 ? priCol : secCol;
+        ctx.lineWidth = 4.2 - i * 0.65;
+        ctx.globalAlpha = clamp(0.95 - i * 0.12, 0.45, 0.95);
+        for (let s = 0; s < 3; s++) {
+          const a0 = (s / 3) * TWO_PI;
+          ctx.beginPath();
+          ctx.arc(0, 0, portalR * (1 - i * 0.19), a0, a0 + 1.25);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Elongating orb warping inward into the abyssal center
+      if (shrink > 0.04) {
+        ctx.rotate(age * 6);
+        ctx.fillStyle = coreCol;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * shrink * 1.4, r * shrink * 0.55, 0, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        drawFourStar(0, 0, r * 1.9, 1.4, age * 2, hiCol, 0.92);
+      }
+      ctx.restore();
+    } else if (anim === 'rune_seal') {
+      // NEW 22: Double sacred magic circle, rotating hexagram star, 6 cardinal sigils & rising seal beams
+      const e = 1 - Math.pow(1 - clamp(age / 0.48, 0, 1), 3);
+      const sealR = r * (1.8 + e * 2.6);
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(age * 0.35);
+
+      // Outer & inner arcane rings
+      ctx.strokeStyle = priCol;
+      ctx.lineWidth = 2.6;
+      ctx.globalAlpha = clamp(0.95 - Math.max(0, age - 1.4) * 0.15, 0.5, 0.95);
+      ctx.beginPath();
+      ctx.arc(0, 0, sealR, 0, TWO_PI);
+      ctx.stroke();
+      ctx.strokeStyle = hiCol;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, sealR * 0.84, 0, TWO_PI);
+      ctx.stroke();
+
+      // Rotating interlocking hexagram triangles
+      for (let tIdx = 0; tIdx < 2; tIdx++) {
+        ctx.strokeStyle = tIdx === 0 ? coreCol : secCol;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        for (let v = 0; v < 3; v++) {
+          const va = (v / 3) * TWO_PI + tIdx * Math.PI;
+          const vx = Math.cos(va) * sealR * 0.82;
+          const vy = Math.sin(va) * sealR * 0.82;
+          if (v === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      // 6 glowing diamond sigil nodes around perimeter
+      for (let i = 0; i < 6; i++) {
+        const na = (i / 6) * TWO_PI;
+        ctx.save();
+        ctx.translate(Math.cos(na) * sealR, Math.sin(na) * sealR);
+        ctx.rotate(na + Math.PI * 0.25);
+        ctx.fillStyle = i % 2 === 0 ? hiCol : secCol;
+        ctx.fillRect(-3.6, -3.6, 7.2, 7.2);
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // Vertical seal-break light pillar fading into sky
+      const beamA = clamp(0.75 - age * 0.28, 0.16, 0.75);
+      ctx.fillStyle = hiCol;
+      ctx.globalAlpha = beamA * 0.45;
+      ctx.fillRect(px - r * 0.9, py - r * 6, r * 1.8, r * 12);
+      ctx.fillStyle = coreCol;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 0.65, 0, TWO_PI);
+      ctx.fill();
+    } else if (anim === 'liquid_melt') {
+      // NEW 23: Glossy liquid melt — orb slumps into undulating puddle with hanging drips & rising bubbles
+      const melt = 1 - Math.pow(1 - clamp(age / 0.72, 0, 1), 2.8);
+      const puddleW = r * (1.2 + melt * 2.9);
+      const puddleH = r * (1.1 - melt * 0.56);
+
+      // Concentric ripple rings around puddle base
+      ctx.strokeStyle = secCol;
+      ctx.lineWidth = 1.6;
+      ctx.globalAlpha = clamp(0.72 - age * 0.18, 0.24, 0.72);
+      ctx.beginPath();
+      ctx.ellipse(px, py + r * 0.85, puddleW * (1.18 + Math.sin(age * 3) * 0.06), puddleH * 0.85, 0, 0, TWO_PI);
+      ctx.stroke();
+
+      // Glossy undulating melted blob body
+      ctx.save();
+      ctx.translate(px, py + melt * r * 0.68);
+      ctx.fillStyle = priCol;
+      ctx.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const a = (i / 24) * TWO_PI;
+        const wobble = 1 + Math.sin(a * 5 + age * 4.2) * 0.12 * melt;
+        const bx = Math.cos(a) * puddleW * wobble;
+        const by = Math.sin(a) * puddleH * wobble;
+        if (i === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = coreCol;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Specular glossy reflection crescent
+      ctx.strokeStyle = onLight ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(-puddleW * 0.28, -puddleH * 0.25, puddleW * 0.3, puddleH * 0.18, -0.2, Math.PI, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+
+      // Popping surface bubbles & stretched droplets
+      for (let i = 0; i < 8; i++) {
+        const p = pieces[i];
+        const by = py + r * 0.3 - ((age * 22 + i * 8) % 34) * melt;
+        const bx = px + p.gx * puddleW * 0.72;
+        ctx.fillStyle = i % 2 === 0 ? secCol : hiCol;
+        ctx.globalAlpha = clamp(0.88 - age * 0.1, 0.42, 0.88);
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2 + (i % 3) * 1.4, 0, TWO_PI);
+        ctx.fill();
+      }
+    } else if (anim === 'sound_wave') {
+      // NEW 24: Acoustic sonic detonation — jagged waveform rings & booming radial equalizer bars
+      const bars = 24;
+      const baseR = r * (1.2 + Math.min(age, 0.5) * 1.8);
+
+      // 3 expanding jagged acoustic waveform shock rings
+      for (let w = 0; w < 3; w++) {
+        const waveAge = age - w * 0.12;
+        if (waveAge <= 0) continue;
+        const wp = clamp(waveAge / 0.85, 0, 1);
+        const wr = r * (1.1 + (1 - Math.pow(1 - wp, 2.8)) * 5.2);
+        ctx.strokeStyle = w === 0 ? priCol : w === 1 ? secCol : hiCol;
+        ctx.lineWidth = Math.max(1.2, 3.2 * (1 - wp * 0.6));
+        ctx.globalAlpha = clamp(1 - wp * 0.78, 0.22, 1);
+        ctx.beginPath();
+        for (let i = 0; i <= 40; i++) {
+          const a = (i / 40) * TWO_PI;
+          const amp = (1 - wp) * 7.5 * Math.sin(i * 4 + age * 28 + w * 2);
+          const rx = px + Math.cos(a) * (wr + amp);
+          const ry = py + Math.sin(a) * (wr + amp);
+          if (i === 0) ctx.moveTo(rx, ry);
+          else ctx.lineTo(rx, ry);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      // 24 radial booming equalizer bars pulsing around center
+      ctx.lineCap = 'round';
+      for (let i = 0; i < bars; i++) {
+        const ba = (i / bars) * TWO_PI;
+        const pulse = Math.abs(Math.sin(age * 9.5 + i * 0.85)) * clamp(1 - age * 0.22, 0.28, 1);
+        const len = r * (0.45 + pulse * 1.9);
+        ctx.strokeStyle = i % 3 === 0 ? priCol : i % 3 === 1 ? secCol : coreCol;
+        ctx.lineWidth = 2.4;
+        ctx.globalAlpha = 0.92;
+        ctx.beginPath();
+        ctx.moveTo(px + Math.cos(ba) * baseR, py + Math.sin(ba) * baseR);
+        ctx.lineTo(px + Math.cos(ba) * (baseR + len), py + Math.sin(ba) * (baseR + len));
+        ctx.stroke();
+      }
+
+      // Center resonant speaker core
+      ctx.fillStyle = coreCol;
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(px, py, r * (0.68 + Math.sin(age * 24) * 0.12), 0, TWO_PI);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // Preserve the missed key prompt badge if the player died to a missed key
+    if (!onLight && d.deathCause === 'key') {
+      ctx.save();
+      ctx.strokeStyle = pal.primary;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, r + 8, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -3776,38 +6495,24 @@ export class DeathRenderer {
       ctx.textAlign = 'left';
       ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
       ctx.fillText(
-        `SPLITLINE  ·  ${DEATH_STYLE_LABELS[style]}  ·  ${pal.label.toUpperCase()}`,
+        `SPLITLINE  ·  ${DEATH_STYLE_LABELS[style]}  ·  ${ORB_DEATH_LABELS[this.orbAnim]}  ·  ${DEATH_FRAME_LABELS[this.frame]}`,
         34,
         barHeightTop * 0.5,
       );
       ctx.restore();
     }
 
-    // Subtle editorial corner registration brackets inside the viewport frame
+    // Active animated death frame orbiting inside the letterbox chrome
     if (topFade > 0.05) {
-      const m = 14;
-      const bLen = 10;
-      const yTop = barHeightTop + m;
-      const yBot = ARENA_HEIGHT - barHeightBottom - m;
-      ctx.save();
-      ctx.globalAlpha = topFade * 0.34;
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(m, yTop + bLen);
-      ctx.lineTo(m, yTop);
-      ctx.lineTo(m + bLen, yTop);
-      ctx.moveTo(ARENA_WIDTH - m - bLen, yTop);
-      ctx.lineTo(ARENA_WIDTH - m, yTop);
-      ctx.lineTo(ARENA_WIDTH - m, yTop + bLen);
-      ctx.moveTo(m, yBot - bLen);
-      ctx.lineTo(m, yBot);
-      ctx.lineTo(m + bLen, yBot);
-      ctx.moveTo(ARENA_WIDTH - m - bLen, yBot);
-      ctx.lineTo(ARENA_WIDTH - m, yBot);
-      ctx.lineTo(ARENA_WIDTH - m, yBot - bLen);
-      ctx.stroke();
-      ctx.restore();
+      this.renderAnimatedFrame(
+        ctx,
+        Math.max(0, t - DEATH_BEAT_NEGATIVE),
+        barHeightTop,
+        ARENA_HEIGHT - barHeightBottom,
+        false,
+        pal,
+        topFade * 0.86,
+      );
     }
 
     const continueFade = reducedMotion ? 1 : clamp((t - DEATH_CONTINUE_REVEAL) / 0.45, 0, 1);

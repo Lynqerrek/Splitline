@@ -36,10 +36,13 @@ import {
   DASH_SNIPER,
   DEATH_BEAT_HITSTOP,
   DEATH_BEAT_NEGATIVE,
+  DEATH_FRAME_LABELS,
+  DEATH_FRAMES,
   DEATH_RECORD_STOP_AT,
   DEATH_SKIP_LOCK,
   DEATH_STYLE_LABELS,
   DEATH_STYLES,
+  DeathFrame,
   DeathStyle,
   distSqPointToSegment,
   EXIT_MARGIN,
@@ -55,6 +58,9 @@ import {
   KEY_PROMPTS,
   MAX_BALL_POOL,
   MAX_DT,
+  ORB_DEATH_ANIMS,
+  ORB_DEATH_LABELS,
+  OrbDeathAnim,
   PLAYER_RADIUS,
   SHARD_OFFSETS,
   SPAWN_FAR_DIST_SQ,
@@ -93,8 +99,17 @@ import {
   Telegraph,
 } from './types';
 
-export { ARENA_HEIGHT, ARENA_WIDTH, DEATH_STYLE_LABELS, DEATH_STYLES };
-export type { DeathStyle };
+export {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  DEATH_FRAME_LABELS,
+  DEATH_FRAMES,
+  DEATH_STYLE_LABELS,
+  DEATH_STYLES,
+  ORB_DEATH_ANIMS,
+  ORB_DEATH_LABELS,
+};
+export type { DeathFrame, DeathStyle, OrbDeathAnim };
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
@@ -291,6 +306,10 @@ export class MouseDashEngine {
   private deathKillerOriginX = 0;
   private deathKillerOriginY = 0;
   private isPreviewingDeath = false;
+  private isOrbPreview = false;
+  private orbLabDarkBg = false;
+  private isFramePreview = false;
+  private frameLabDarkBg = false;
   private reducedMotion = false;
   private skipPlayerSweep = true;
   private hasSweptHitPoint = false;
@@ -798,6 +817,9 @@ export class MouseDashEngine {
     this.deathTimer = 0;
     this.deathMomentActive = false;
     this.deathRecordFinalized = false;
+    this.isPreviewingDeath = false;
+    this.isOrbPreview = false;
+    this.isFramePreview = false;
     this.waveBanner = null;
     this.waveBannerTimer = 0;
     this.campTimer = 0;
@@ -906,6 +928,8 @@ export class MouseDashEngine {
     this.deathMomentActive = false;
     this.deathRecordFinalized = false;
     this.isPreviewingDeath = false;
+    this.isOrbPreview = false;
+    this.isFramePreview = false;
     this.waveBanner = null;
     this.waveBannerTimer = 0;
     this.blueBallsSpawned = 0;
@@ -915,9 +939,15 @@ export class MouseDashEngine {
     this.pushHud(true);
   }
 
-  public previewDeathStyle(style: DeathStyle) {
+  public previewDeathStyle(
+    style: DeathStyle,
+    overrideOrbAnim?: OrbDeathAnim,
+    overrideFrame?: DeathFrame,
+  ) {
     this.state = 'GAME_OVER';
     this.isPreviewingDeath = true;
+    this.isOrbPreview = false;
+    this.isFramePreview = false;
     this.deathRecordFinalized = true;
     this.deathMomentActive = true;
     this.deathTimer = 0;
@@ -980,11 +1010,102 @@ export class MouseDashEngine {
       this.deathSlashAngle,
       this.elapsed,
       style,
+      overrideOrbAnim,
+      overrideFrame,
     );
     this.needsRender = true;
     soundEngine.playHit();
     this.render();
     this.pushHud(true);
+  }
+
+  public previewOrbDeath(orbAnim: OrbDeathAnim) {
+    this.state = 'GAME_OVER';
+    this.isPreviewingDeath = true;
+    this.isOrbPreview = true;
+    this.isFramePreview = false;
+    this.deathRecordFinalized = true;
+    this.deathMomentActive = true;
+    this.deathTimer = 0;
+    this.deathCause = 'ball';
+    this.killedBy = 'sniper';
+    this.deathPressedKey = null;
+    this.failReason = null;
+    this.isNewBest = false;
+    this.waveBanner = null;
+    this.waveBannerTimer = 0;
+    this.playerX = ARENA_WIDTH * 0.5;
+    this.playerY = ARENA_HEIGHT * 0.5;
+    this.deathImpactX = this.playerX;
+    this.deathImpactY = this.playerY;
+    this.deathSlashAngle = -0.38;
+    this.clearBalls();
+    this.killerBallId = null;
+    this.deathRenderer.build(
+      this.deathImpactX,
+      this.deathImpactY,
+      this.deathSlashAngle,
+      this.elapsed,
+      undefined,
+      orbAnim,
+    );
+    this.needsRender = true;
+    this.render();
+    this.pushHud(true);
+  }
+
+  public toggleOrbLabBg(): boolean {
+    this.orbLabDarkBg = !this.orbLabDarkBg;
+    this.needsRender = true;
+    if (this.isOrbPreview) {
+      this.render();
+    }
+    return this.orbLabDarkBg;
+  }
+
+  public previewDeathFrame(frame: DeathFrame) {
+    this.state = 'GAME_OVER';
+    this.isPreviewingDeath = true;
+    this.isOrbPreview = false;
+    this.isFramePreview = true;
+    this.deathRecordFinalized = true;
+    this.deathMomentActive = true;
+    this.deathTimer = 0;
+    this.deathCause = 'ball';
+    this.killedBy = 'sniper';
+    this.deathPressedKey = null;
+    this.failReason = null;
+    this.isNewBest = false;
+    this.waveBanner = null;
+    this.waveBannerTimer = 0;
+    this.playerX = ARENA_WIDTH * 0.5;
+    this.playerY = ARENA_HEIGHT * 0.5;
+    this.deathImpactX = this.playerX;
+    this.deathImpactY = this.playerY;
+    this.deathSlashAngle = -0.38;
+    this.clearBalls();
+    this.killerBallId = null;
+    this.deathRenderer.build(
+      this.deathImpactX,
+      this.deathImpactY,
+      this.deathSlashAngle,
+      this.elapsed,
+      undefined,
+      undefined,
+      frame,
+    );
+    this.needsRender = true;
+    this.render();
+    this.pushHud(true);
+  }
+
+  public toggleFrameLabBg(): boolean {
+    this.frameLabDarkBg = !this.frameLabDarkBg;
+    this.needsRender = true;
+    if (this.isFramePreview) {
+      this.render();
+    }
+    return this.frameLabDarkBg;
   }
 
   public skipDeathMoment(force = false): boolean {
@@ -2801,6 +2922,20 @@ export class MouseDashEngine {
 
   private render() {
     const ctx = this.ctx;
+    if (this.isOrbPreview) {
+      const d = this.deathCtx;
+      d.px = this.playerX;
+      d.py = this.playerY;
+      d.slashAngle = this.deathSlashAngle;
+      d.deathCause = 'ball';
+      d.t = this.deathTimer;
+      this.deathRenderer.renderOrbLab(ctx, d, this.deathTimer, this.orbLabDarkBg);
+      return;
+    }
+    if (this.isFramePreview) {
+      this.deathRenderer.renderFrameLab(ctx, this.deathTimer, this.frameLabDarkBg);
+      return;
+    }
     const isGameOver = this.state === 'GAME_OVER';
     const activeMap = this.getActiveMap();
     const deathPal = this.deathRenderer.getPalette();
@@ -3371,8 +3506,17 @@ export class MouseDashEngine {
       ctx.stroke();
     }
 
-    // Render player dot
-    this.renderPlayer(ctx);
+    // Render player dot (skip once the animated orb death finale takes over)
+    if (
+      !(
+        isGameOver &&
+        this.deathMomentActive &&
+        !this.reducedMotion &&
+        this.deathTimer >= DEATH_BEAT_NEGATIVE
+      )
+    ) {
+      this.renderPlayer(ctx);
+    }
 
     // Populate reusable death context once for both world & screen death passes
     if (isGameOver) {
