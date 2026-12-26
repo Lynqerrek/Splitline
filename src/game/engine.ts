@@ -139,6 +139,33 @@ interface InternalBall extends Ball {
   _solid: number;
 }
 
+type ArenaEdge = 'top' | 'bottom' | 'left' | 'right';
+
+interface WaveWarningBar {
+  edge: ArenaEdge;
+  start: number;
+  end: number;
+  gapStart: number | null;
+  gapEnd: number | null;
+  elapsed: number;
+  duration: number;
+  fadeDuration: number;
+}
+
+interface PendingWaveSpawn {
+  delay: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  archetype: BallArchetype;
+  kind: 'linear' | 'mine' | 'charger';
+  splitAtAge: number;
+  phaseTimer: number;
+  maxAge: number;
+}
+
 interface SavedUserConfig {
   mode: GameMode;
   adaptiveEnabled: boolean;
@@ -252,6 +279,8 @@ export class MouseDashEngine {
   private balls: InternalBall[] = [];
   private ballPool: InternalBall[] = [];
   private telegraphs: Telegraph[] = [];
+  private waveWarnings: WaveWarningBar[] = [];
+  private pendingWaveSpawns: PendingWaveSpawn[] = [];
 
   // Reusable per-frame bucket lists & sweep-and-prune index buffer (zero GC)
   private solidIndices = new Int16Array(128);
@@ -847,6 +876,8 @@ export class MouseDashEngine {
 
     this.clearBalls();
     this.telegraphs.length = 0;
+    this.waveWarnings.length = 0;
+    this.pendingWaveSpawns.length = 0;
 
     const map = this.getActiveMap();
     if (!this.pointerInside) {
@@ -934,6 +965,8 @@ export class MouseDashEngine {
     this.waveBannerTimer = 0;
     this.blueBallsSpawned = 0;
     this.telegraphs.length = 0;
+    this.waveWarnings.length = 0;
+    this.pendingWaveSpawns.length = 0;
     this.seedAttractBalls();
     this.needsRender = true;
     this.pushHud(true);
@@ -1161,6 +1194,8 @@ export class MouseDashEngine {
   private seedAttractBalls() {
     this.clearBalls();
     this.telegraphs.length = 0;
+    this.waveWarnings.length = 0;
+    this.pendingWaveSpawns.length = 0;
     const map = this.getActiveMap();
     this.playerX = map ? map.spawnX : ARENA_WIDTH / 2;
     this.playerY = map ? map.spawnY : ARENA_HEIGHT / 2;
@@ -1378,6 +1413,7 @@ export class MouseDashEngine {
     }
 
     this.updateTelegraphs(dt);
+    this.updateWaveWarningsAndSpawns(dt);
     if (this.zonesEnabled) {
       this.updateTargetZone(dt);
       if (this.state !== 'PLAYING') return;
@@ -2682,6 +2718,160 @@ export class MouseDashEngine {
     });
   }
 
+  private getEdgeInfo(sx: number, sy: number): { edge: ArenaEdge; pos: number; maxLen: number } {
+    if (sy < 0) return { edge: 'top', pos: clamp(sx, 0, ARENA_WIDTH), maxLen: ARENA_WIDTH };
+    if (sy > ARENA_HEIGHT) return { edge: 'bottom', pos: clamp(sx, 0, ARENA_WIDTH), maxLen: ARENA_WIDTH };
+    if (sx < 0) return { edge: 'left', pos: clamp(sy, 0, ARENA_HEIGHT), maxLen: ARENA_HEIGHT };
+    return { edge: 'right', pos: clamp(sy, 0, ARENA_HEIGHT), maxLen: ARENA_HEIGHT };
+  }
+
+  private addWaveWarningBar(
+    edge: ArenaEdge,
+    start: number,
+    end: number,
+    duration: number,
+    gapStart: number | null = null,
+    gapEnd: number | null = null,
+    fadeDuration = 0.36,
+  ) {
+    this.waveWarnings.push({
+      edge,
+      start,
+      end,
+      gapStart,
+      gapEnd,
+      elapsed: 0,
+      duration,
+      fadeDuration,
+    });
+  }
+
+  private queuePendingWaveBall(
+    delay: number,
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radius: number,
+    archetype: BallArchetype,
+    kind: 'linear' | 'mine' | 'charger' = 'linear',
+    splitAtAge = 0,
+    phaseTimer = 0,
+    maxAge = 14,
+  ) {
+    this.pendingWaveSpawns.push({
+      delay,
+      x,
+      y,
+      vx,
+      vy,
+      radius,
+      archetype,
+      kind,
+      splitAtAge,
+      phaseTimer,
+      maxAge,
+    });
+  }
+
+  private updateWaveWarningsAndSpawns(dt: number) {
+    const warnings = this.waveWarnings;
+    for (let i = warnings.length - 1; i >= 0; i--) {
+      const w = warnings[i];
+      w.elapsed += dt;
+      if (w.elapsed >= w.duration + w.fadeDuration) {
+        const last = warnings.length - 1;
+        if (i !== last) warnings[i] = warnings[last];
+        warnings.pop();
+      }
+    }
+
+    const pending = this.pendingWaveSpawns;
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const p = pending[i];
+      p.delay -= dt;
+      if (p.delay <= 0) {
+        const b = this.makeLinearBall(p.x, p.y, p.vx, p.vy, p.radius, p.archetype);
+        b.maxAge = p.maxAge;
+        if (p.kind === 'mine') {
+          b.splitAtAge = p.splitAtAge;
+          b.phaseState = 0;
+          b.phaseTimer = 0;
+        } else if (p.kind === 'charger') {
+          b.phaseState = 0;
+          b.phaseTimer = p.phaseTimer;
+        }
+        this.balls.push(b);
+        const last = pending.length - 1;
+        if (i !== last) pending[i] = pending[last];
+        pending.pop();
+      }
+    }
+  }
+
+  private addRingSafeGapWarnings(cx: number, cy: number, safeAngle: number, leadIn: number) {
+    const cos = Math.cos(safeAngle);
+    const sin = Math.sin(safeAngle);
+    let bestT = Infinity;
+    let gapEdge: ArenaEdge | null = null;
+    let gapPos = 0;
+
+    if (cos < -0.001) {
+      const t = (0 - cx) / cos;
+      const y = cy + sin * t;
+      if (t > 0 && t < bestT && y >= 0 && y <= ARENA_HEIGHT) {
+        bestT = t;
+        gapEdge = 'left';
+        gapPos = y;
+      }
+    } else if (cos > 0.001) {
+      const t = (ARENA_WIDTH - cx) / cos;
+      const y = cy + sin * t;
+      if (t > 0 && t < bestT && y >= 0 && y <= ARENA_HEIGHT) {
+        bestT = t;
+        gapEdge = 'right';
+        gapPos = y;
+      }
+    }
+    if (sin < -0.001) {
+      const t = (0 - cy) / sin;
+      const x = cx + cos * t;
+      if (t > 0 && t < bestT && x >= 0 && x <= ARENA_WIDTH) {
+        bestT = t;
+        gapEdge = 'top';
+        gapPos = x;
+      }
+    } else if (sin > 0.001) {
+      const t = (ARENA_HEIGHT - cy) / sin;
+      const x = cx + cos * t;
+      if (t > 0 && t < bestT && x >= 0 && x <= ARENA_WIDTH) {
+        bestT = t;
+        gapEdge = 'bottom';
+        gapPos = x;
+      }
+    }
+
+    const halfGap = 62;
+    const edges: ArenaEdge[] = ['top', 'bottom', 'left', 'right'];
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i];
+      const maxLen = edge === 'top' || edge === 'bottom' ? ARENA_WIDTH : ARENA_HEIGHT;
+      if (edge === gapEdge) {
+        this.addWaveWarningBar(
+          edge,
+          0,
+          maxLen,
+          leadIn,
+          clamp(gapPos - halfGap, 0, maxLen),
+          clamp(gapPos + halfGap, 0, maxLen),
+          0.38,
+        );
+      } else {
+        this.addWaveWarningBar(edge, 0, maxLen, leadIn, null, null, 0.38);
+      }
+    }
+  }
+
   private triggerWaveEvent(speedMult: number) {
     const maxChoices = this.adaptiveEnabled
       ? getAdaptiveWaveMaxChoices(this.getEffectiveRating())
@@ -2691,6 +2881,7 @@ export class MouseDashEngine {
 
     if (pick === 0) {
       this.showWaveBanner('Wave · Sweeping Curtain');
+      const leadIn = 0.72;
       const horizontal = Math.random() < 0.5;
       const count = 10;
       const speed = 175 * Math.min(2.0, speedMult);
@@ -2700,19 +2891,37 @@ export class MouseDashEngine {
         const gapCenter = 120 + Math.random() * (ARENA_WIDTH - 240);
         const y = fromStart ? -20 : ARENA_HEIGHT + 20;
         const vy = fromStart ? speed : -speed;
+        this.addWaveWarningBar(
+          fromStart ? 'top' : 'bottom',
+          0,
+          ARENA_WIDTH,
+          leadIn,
+          gapCenter - gapWidth / 2,
+          gapCenter + gapWidth / 2,
+          0.38,
+        );
         for (let i = 0; i <= count; i++) {
           const x = 32 + (i / count) * (ARENA_WIDTH - 64);
           if (Math.abs(x - gapCenter) < gapWidth / 2) continue;
-          this.balls.push(this.makeLinearBall(x, y, 0, vy, 11.5, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, y, 0, vy, 11.5, 'standard');
         }
       } else {
         const gapCenter = 110 + Math.random() * (ARENA_HEIGHT - 220);
         const x = fromStart ? -20 : ARENA_WIDTH + 20;
         const vx = fromStart ? speed : -speed;
+        this.addWaveWarningBar(
+          fromStart ? 'left' : 'right',
+          0,
+          ARENA_HEIGHT,
+          leadIn,
+          gapCenter - gapWidth / 2,
+          gapCenter + gapWidth / 2,
+          0.38,
+        );
         for (let i = 0; i <= count; i++) {
           const y = 32 + (i / count) * (ARENA_HEIGHT - 64);
           if (Math.abs(y - gapCenter) < gapWidth / 2) continue;
-          this.balls.push(this.makeLinearBall(x, y, vx, 0, 11.5, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, y, vx, 0, 11.5, 'standard');
         }
       }
       return;
@@ -2720,24 +2929,34 @@ export class MouseDashEngine {
 
     if (pick === 1) {
       this.showWaveBanner('Wave · Sector Fan');
+      const leadIn = 0.68;
       const spawn = this.spawnOut;
       this.pickEdgeSpawnInto(16, spawn);
       const sx = spawn.x;
       const sy = spawn.y;
+      const edgeInfo = this.getEdgeInfo(sx, sy);
+      this.addWaveWarningBar(
+        edgeInfo.edge,
+        clamp(edgeInfo.pos - 78, 0, edgeInfo.maxLen),
+        clamp(edgeInfo.pos + 78, 0, edgeInfo.maxLen),
+        leadIn,
+        null,
+        null,
+        0.35,
+      );
       const centerAngle = Math.atan2(this.playerY - sy, this.playerX - sx);
       const speed = 190 * Math.min(2.05, speedMult);
       const spread = 1.05;
       for (let i = 0; i < 7; i++) {
         const ang = centerAngle - spread / 2 + (i / 6) * spread;
-        this.balls.push(
-          this.makeLinearBall(
-            sx,
-            sy,
-            Math.cos(ang) * speed,
-            Math.sin(ang) * speed,
-            11.5,
-            i === 2 || i === 4 ? 'seeker' : 'standard',
-          ),
+        this.queuePendingWaveBall(
+          leadIn,
+          sx,
+          sy,
+          Math.cos(ang) * speed,
+          Math.sin(ang) * speed,
+          11.5,
+          i === 2 || i === 4 ? 'seeker' : 'standard',
         );
       }
       return;
@@ -2745,16 +2964,27 @@ export class MouseDashEngine {
 
     if (pick === 2) {
       this.showWaveBanner('Wave · Pincer');
+      const leadIn = 0.75;
       const speed = 165 * Math.min(1.9, speedMult);
       const topGap = 150 + Math.random() * (ARENA_WIDTH - 300);
       const bottomGap = topGap < ARENA_WIDTH / 2 ? topGap + 150 : topGap - 150;
+      this.addWaveWarningBar('top', 0, ARENA_WIDTH, leadIn, topGap - gapWidth / 2, topGap + gapWidth / 2, 0.38);
+      this.addWaveWarningBar(
+        'bottom',
+        0,
+        ARENA_WIDTH,
+        leadIn,
+        bottomGap - gapWidth / 2,
+        bottomGap + gapWidth / 2,
+        0.38,
+      );
       for (let i = 0; i <= 7; i++) {
         const x = 40 + (i / 7) * (ARENA_WIDTH - 80);
         if (Math.abs(x - topGap) >= gapWidth / 2) {
-          this.balls.push(this.makeLinearBall(x, -22, 0, speed, 11, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, -22, 0, speed, 11, 'standard');
         }
         if (Math.abs(x - bottomGap) >= gapWidth / 2) {
-          this.balls.push(this.makeLinearBall(x, ARENA_HEIGHT + 22, 0, -speed, 11, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, ARENA_HEIGHT + 22, 0, -speed, 11, 'standard');
         }
       }
       return;
@@ -2762,26 +2992,27 @@ export class MouseDashEngine {
 
     if (pick === 3) {
       this.showWaveBanner('Wave · Converging Ring');
+      const leadIn = 0.75;
       const cx = clamp(this.playerX, 150, ARENA_WIDTH - 150);
       const cy = clamp(this.playerY, 140, ARENA_HEIGHT - 140);
       const spawnR = Math.sqrt(ARENA_WIDTH * ARENA_WIDTH + ARENA_HEIGHT * ARENA_HEIGHT) * 0.56;
       const speed = 164 * Math.min(1.85, speedMult);
       const safeAngle = Math.random() * TWO_PI;
+      this.addRingSafeGapWarnings(cx, cy, safeAngle, leadIn);
       for (let i = 0; i < 12; i++) {
         const ang = (TWO_PI * i) / 12;
         const diff = Math.abs(Math.atan2(Math.sin(ang - safeAngle), Math.cos(ang - safeAngle)));
         if (diff < 0.45) continue;
         const cos = Math.cos(ang);
         const sin = Math.sin(ang);
-        this.balls.push(
-          this.makeLinearBall(
-            cx + cos * spawnR,
-            cy + sin * spawnR,
-            -cos * speed,
-            -sin * speed,
-            11,
-            'standard',
-          ),
+        this.queuePendingWaveBall(
+          leadIn,
+          cx + cos * spawnR,
+          cy + sin * spawnR,
+          -cos * speed,
+          -sin * speed,
+          11,
+          'standard',
         );
       }
       return;
@@ -2791,12 +3022,26 @@ export class MouseDashEngine {
       this.showWaveBanner('Wave · Crossfire');
       for (let i = 0; i < 5; i++) {
         this.spawnSniperTelegraph(speedMult);
+        const tg = this.telegraphs[this.telegraphs.length - 1];
+        if (tg) {
+          const edgeInfo = this.getEdgeInfo(tg.x, tg.y);
+          this.addWaveWarningBar(
+            edgeInfo.edge,
+            clamp(edgeInfo.pos - 36, 0, edgeInfo.maxLen),
+            clamp(edgeInfo.pos + 36, 0, edgeInfo.maxLen),
+            tg.duration,
+            null,
+            null,
+            0.24,
+          );
+        }
       }
       return;
     }
 
     if (pick === 5) {
       this.showWaveBanner('Wave · Thread Gate');
+      const leadIn = 0.72;
       const tightGap = 78;
       const horizontal = Math.random() < 0.5;
       const fromStart = Math.random() < 0.5;
@@ -2805,17 +3050,35 @@ export class MouseDashEngine {
         const gapCenter = clamp(this.playerX + (Math.random() - 0.5) * 260, 110, ARENA_WIDTH - 110);
         const y = fromStart ? -22 : ARENA_HEIGHT + 22;
         const vy = fromStart ? speed : -speed;
+        this.addWaveWarningBar(
+          fromStart ? 'top' : 'bottom',
+          0,
+          ARENA_WIDTH,
+          leadIn,
+          gapCenter - tightGap / 2,
+          gapCenter + tightGap / 2,
+          0.38,
+        );
         for (let x = 24; x <= ARENA_WIDTH - 24; x += 36) {
           if (Math.abs(x - gapCenter) < tightGap / 2) continue;
-          this.balls.push(this.makeLinearBall(x, y, 0, vy, 11, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, y, 0, vy, 11, 'standard');
         }
       } else {
         const gapCenter = clamp(this.playerY + (Math.random() - 0.5) * 220, 100, ARENA_HEIGHT - 100);
         const x = fromStart ? -22 : ARENA_WIDTH + 22;
         const vx = fromStart ? speed : -speed;
+        this.addWaveWarningBar(
+          fromStart ? 'left' : 'right',
+          0,
+          ARENA_HEIGHT,
+          leadIn,
+          gapCenter - tightGap / 2,
+          gapCenter + tightGap / 2,
+          0.38,
+        );
         for (let y = 24; y <= ARENA_HEIGHT - 24; y += 36) {
           if (Math.abs(y - gapCenter) < tightGap / 2) continue;
-          this.balls.push(this.makeLinearBall(x, y, vx, 0, 11, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, y, vx, 0, 11, 'standard');
         }
       }
       return;
@@ -2823,21 +3086,26 @@ export class MouseDashEngine {
 
     if (pick === 6) {
       this.showWaveBanner('Wave · Box Squeeze');
+      const leadIn = 0.78;
       const speed = 158 * Math.min(1.85, speedMult);
       const gapX = 150 + Math.random() * (ARENA_WIDTH - 300);
       const gapY = 130 + Math.random() * (ARENA_HEIGHT - 260);
+      this.addWaveWarningBar('top', 0, ARENA_WIDTH, leadIn, gapX - 48, gapX + 48, 0.4);
+      this.addWaveWarningBar('bottom', 0, ARENA_WIDTH, leadIn, gapX - 48, gapX + 48, 0.4);
+      this.addWaveWarningBar('left', 0, ARENA_HEIGHT, leadIn, gapY - 48, gapY + 48, 0.4);
+      this.addWaveWarningBar('right', 0, ARENA_HEIGHT, leadIn, gapY - 48, gapY + 48, 0.4);
       for (let i = 0; i <= 6; i++) {
         const x = 44 + (i / 6) * (ARENA_WIDTH - 88);
         if (Math.abs(x - gapX) >= 48) {
-          this.balls.push(this.makeLinearBall(x, -22, 0, speed, 10.5, 'standard'));
-          this.balls.push(this.makeLinearBall(x, ARENA_HEIGHT + 22, 0, -speed, 10.5, 'standard'));
+          this.queuePendingWaveBall(leadIn, x, -22, 0, speed, 10.5, 'standard');
+          this.queuePendingWaveBall(leadIn, x, ARENA_HEIGHT + 22, 0, -speed, 10.5, 'standard');
         }
       }
       for (let i = 0; i <= 5; i++) {
         const y = 44 + (i / 5) * (ARENA_HEIGHT - 88);
         if (Math.abs(y - gapY) >= 48) {
-          this.balls.push(this.makeLinearBall(-22, y, speed, 0, 10.5, 'standard'));
-          this.balls.push(this.makeLinearBall(ARENA_WIDTH + 22, y, -speed, 0, 10.5, 'standard'));
+          this.queuePendingWaveBall(leadIn, -22, y, speed, 0, 10.5, 'standard');
+          this.queuePendingWaveBall(leadIn, ARENA_WIDTH + 22, y, -speed, 0, 10.5, 'standard');
         }
       }
       return;
@@ -2845,15 +3113,65 @@ export class MouseDashEngine {
 
     if (pick === 7) {
       this.showWaveBanner('Wave · Minefield');
+      const leadIn = 0.62;
       for (let i = 0; i < 3; i++) {
-        this.spawnMineBall(speedMult);
+        const temp = this.populateEdgeBall(this.allocBall(), 'mine', speedMult * 0.58);
+        const edgeInfo = this.getEdgeInfo(temp.x, temp.y);
+        this.addWaveWarningBar(
+          edgeInfo.edge,
+          clamp(edgeInfo.pos - 46, 0, edgeInfo.maxLen),
+          clamp(edgeInfo.pos + 46, 0, edgeInfo.maxLen),
+          leadIn,
+          null,
+          null,
+          0.32,
+        );
+        this.queuePendingWaveBall(
+          leadIn,
+          temp.x,
+          temp.y,
+          temp.vx,
+          temp.vy,
+          13.5,
+          'mine',
+          'mine',
+          0.9 + Math.random() * 0.7,
+          0,
+          14,
+        );
+        this.ballPool.push(temp);
       }
       return;
     }
 
     this.showWaveBanner('Wave · Ambush');
+    const leadIn = 0.62;
     for (let i = 0; i < 3; i++) {
-      this.spawnChargerBall(speedMult);
+      const temp = this.populateEdgeBall(this.allocBall(), 'charger', speedMult * 0.85);
+      const edgeInfo = this.getEdgeInfo(temp.x, temp.y);
+      this.addWaveWarningBar(
+        edgeInfo.edge,
+        clamp(edgeInfo.pos - 46, 0, edgeInfo.maxLen),
+        clamp(edgeInfo.pos + 46, 0, edgeInfo.maxLen),
+        leadIn,
+        null,
+        null,
+        0.32,
+      );
+      this.queuePendingWaveBall(
+        leadIn,
+        temp.x,
+        temp.y,
+        temp.vx,
+        temp.vy,
+        12,
+        'charger',
+        'charger',
+        0,
+        0.65 + Math.random() * 0.35,
+        10,
+      );
+      this.ballPool.push(temp);
     }
   }
 
@@ -3066,6 +3384,11 @@ export class MouseDashEngine {
       ctx.beginPath();
       ctx.arc(this.zoneX, this.zoneY, 3, 0, TWO_PI);
       ctx.fill();
+    }
+
+    // Incoming horde warning bars along arena edges
+    if (!isGameOver && this.waveWarnings.length > 0) {
+      this.renderWaveWarningBars(ctx);
     }
 
     // Subtle hairline telegraphs
@@ -3770,6 +4093,113 @@ export class MouseDashEngine {
       }
     }
     this.setDashMode(ctx, DASH_NONE);
+  }
+
+  private renderWaveWarningBars(ctx: CanvasRenderingContext2D) {
+    const warnings = this.waveWarnings;
+    for (let i = 0; i < warnings.length; i++) {
+      const w = warnings[i];
+      const inFade = w.elapsed >= w.duration;
+      const p = clamp(w.elapsed / w.duration, 0, 1);
+      const fadeOut = inFade ? clamp(1 - (w.elapsed - w.duration) / w.fadeDuration, 0, 1) : 1;
+      const pulse = inFade || this.reducedMotion ? 1 : 0.78 + 0.22 * Math.sin(w.elapsed * 22);
+      const urgency = !inFade && p > 0.72 ? 1.15 : 1;
+      const barAlpha = clamp((0.68 + 0.32 * p) * fadeOut * pulse * urgency, 0, 1);
+      const washAlpha = clamp((0.14 + 0.14 * p) * fadeOut * pulse, 0, 0.32);
+      const barThickness = inFade ? 6 * fadeOut + 1 : 4 + 3.5 * p;
+      const washDepth = 26 + 16 * p;
+
+      // Build up to two active segments (splitting cleanly around any safe gap)
+      const segs: [number, number][] = [];
+      if (w.gapStart !== null && w.gapEnd !== null) {
+        if (w.gapStart > w.start + 4) segs.push([w.start, w.gapStart]);
+        if (w.end > w.gapEnd + 4) segs.push([w.gapEnd, w.end]);
+      } else {
+        segs.push([w.start, w.end]);
+      }
+
+      for (let s = 0; s < segs.length; s++) {
+        const [a, b] = segs[s];
+        const span = b - a;
+        if (span <= 2) continue;
+
+        if (w.edge === 'top') {
+          const grad = ctx.createLinearGradient(0, 0, 0, washDepth);
+          grad.addColorStop(0, `rgba(220, 38, 38, ${washAlpha})`);
+          grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(a, 0, span, washDepth);
+
+          ctx.fillStyle = `rgba(220, 38, 38, ${barAlpha})`;
+          ctx.fillRect(a, 0, span, barThickness);
+        } else if (w.edge === 'bottom') {
+          const grad = ctx.createLinearGradient(0, ARENA_HEIGHT, 0, ARENA_HEIGHT - washDepth);
+          grad.addColorStop(0, `rgba(220, 38, 38, ${washAlpha})`);
+          grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(a, ARENA_HEIGHT - washDepth, span, washDepth);
+
+          ctx.fillStyle = `rgba(220, 38, 38, ${barAlpha})`;
+          ctx.fillRect(a, ARENA_HEIGHT - barThickness, span, barThickness);
+        } else if (w.edge === 'left') {
+          const grad = ctx.createLinearGradient(0, 0, washDepth, 0);
+          grad.addColorStop(0, `rgba(220, 38, 38, ${washAlpha})`);
+          grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, a, washDepth, span);
+
+          ctx.fillStyle = `rgba(220, 38, 38, ${barAlpha})`;
+          ctx.fillRect(0, a, barThickness, span);
+        } else {
+          const grad = ctx.createLinearGradient(ARENA_WIDTH, 0, ARENA_WIDTH - washDepth, 0);
+          grad.addColorStop(0, `rgba(220, 38, 38, ${washAlpha})`);
+          grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(ARENA_WIDTH - washDepth, a, washDepth, span);
+
+          ctx.fillStyle = `rgba(220, 38, 38, ${barAlpha})`;
+          ctx.fillRect(ARENA_WIDTH - barThickness, a, barThickness, span);
+        }
+
+        // Subtle inward-pointing chevrons along longer incoming segments
+        if (span >= 44) {
+          const step = 46;
+          const count = Math.max(1, Math.floor(span / step));
+          const drift = inFade || this.reducedMotion ? 0 : Math.sin(w.elapsed * 16) * 2.5;
+          const offset = barThickness + 8 + drift;
+          ctx.strokeStyle = `rgba(220, 38, 38, ${clamp(barAlpha * 0.85, 0, 1)})`;
+          ctx.lineWidth = 1.6;
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          for (let k = 0; k < count; k++) {
+            const pos = a + ((k + 0.5) / count) * span;
+            if (w.edge === 'top') {
+              ctx.moveTo(pos - 4, offset - 3);
+              ctx.lineTo(pos, offset + 2);
+              ctx.lineTo(pos + 4, offset - 3);
+            } else if (w.edge === 'bottom') {
+              const y = ARENA_HEIGHT - offset;
+              ctx.moveTo(pos - 4, y + 3);
+              ctx.lineTo(pos, y - 2);
+              ctx.lineTo(pos + 4, y + 3);
+            } else if (w.edge === 'left') {
+              ctx.moveTo(offset - 3, pos - 4);
+              ctx.lineTo(offset + 2, pos);
+              ctx.lineTo(offset - 3, pos + 4);
+            } else {
+              const x = ARENA_WIDTH - offset;
+              ctx.moveTo(x + 3, pos - 4);
+              ctx.lineTo(x - 2, pos);
+              ctx.lineTo(x + 3, pos + 4);
+            }
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
   }
 
   private renderPlayer(ctx: CanvasRenderingContext2D) {
