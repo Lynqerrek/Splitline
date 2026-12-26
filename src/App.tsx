@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Shuffle, Trophy, Volume2, VolumeX, X } from 'lucide-react';
+import { Activity, Calendar, ChevronLeft, ChevronRight, Download, HelpCircle, Maximize2, Minimize2, Pause, Play, RotateCcw, Shuffle, Trophy, Volume2, VolumeX, X } from 'lucide-react';
 import { ArchetypeGlyph } from './components/ArchetypeGlyph';
 import { MapMiniPreview } from './components/MapMiniPreview';
+import { RunReviewModal } from './components/RunReviewModal';
 import { DEFAULT_ADAPTIVE_PROFILE, updateAdaptiveProfile } from './game/adaptive';
+import { RunAnalysis } from './game/analysis';
 import { soundEngine } from './game/audio';
 import {
   createNextPrompt,
@@ -259,6 +261,8 @@ export default function App() {
   const [quizInput, setQuizInput] = useState('');
   const [quizResult, setQuizResult] = useState<{ guess: number; actual: number; diff: number } | null>(null);
   const [quizSkipped, setQuizSkipped] = useState(false);
+  const [lastRunAnalysis, setLastRunAnalysis] = useState<RunAnalysis | null>(null);
+  const [showReview, setShowReview] = useState(false);
   const quizInputRef = useRef<HTMLInputElement | null>(null);
 
   const drillModeRef = useRef<DrillMode>(drillMode);
@@ -406,6 +410,7 @@ export default function App() {
           recorderRef.current?.stopWithTail(finalScore, 350);
         },
         onGameOver: (summary) => {
+          setLastRunAnalysis(engine.getLastRunAnalysis());
           const currentStats = statsRef.current;
 
           if (summary.dailyDateKey) {
@@ -515,6 +520,8 @@ export default function App() {
 
   const handleStart = useCallback(() => {
     setDeathArchiveIndex(null);
+    setShowReview(false);
+    setLastRunAnalysis(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
@@ -527,6 +534,8 @@ export default function App() {
   const handleStartDaily = useCallback(() => {
     setDeathArchiveIndex(null);
     setShowDaily(false);
+    setShowReview(false);
+    setLastRunAnalysis(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
@@ -551,6 +560,8 @@ export default function App() {
     setDeathArchiveIndex(null);
     setOrbLabIndex(null);
     setFrameLabIndex(null);
+    setShowReview(false);
+    setLastRunAnalysis(null);
     setQuizInput('');
     setQuizResult(null);
     setQuizSkipped(false);
@@ -815,6 +826,10 @@ export default function App() {
         e.preventDefault();
       }
 
+      if (showReview) {
+        return;
+      }
+
       if (key === 'escape' && showGuide) {
         setShowGuide(false);
         return;
@@ -963,6 +978,8 @@ export default function App() {
             return;
           }
           handleStart();
+        } else if (key === 'v' && !e.metaKey && !e.ctrlKey && !e.altKey && lastRunAnalysis) {
+          setShowReview(true);
         } else if (key === 'o' && !e.metaKey && !e.ctrlKey && !e.altKey) {
           handleOpenOrbLab(orbArchiveIndex);
         } else if (key === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -993,7 +1010,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.state, hud.deathMomentActive, isFullscreen, showGuide, showDaily, deathArchiveIndex, orbLabIndex, orbArchiveIndex, frameLabIndex, frameArchiveIndex, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit, handleStepArchive, handleStepOrbArchive, handleReplayArchive, handleExitArchive, handleOpenOrbLab, handleStepOrbLab, handleExitOrbLab, handleOpenFrameLab, handleStepFrameLab, handleExitFrameLab]);
+  }, [hud.state, hud.deathMomentActive, isFullscreen, showGuide, showDaily, showReview, lastRunAnalysis, deathArchiveIndex, orbLabIndex, orbArchiveIndex, frameLabIndex, frameArchiveIndex, quizPending, toggleFullscreen, handleDrillAnswer, handleStart, handleTogglePause, handleReturnTitle, handleToggleMute, handleQuizSkip, handleQuizSubmit, handleStepArchive, handleStepOrbArchive, handleReplayArchive, handleExitArchive, handleOpenOrbLab, handleStepOrbLab, handleExitOrbLab, handleOpenFrameLab, handleStepFrameLab, handleExitFrameLab]);
 
   // Track pointer globally during active play
   useEffect(() => {
@@ -1811,6 +1828,20 @@ export default function App() {
                   </button>
                 </div>
 
+                {lastRunAnalysis && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReview(true)}
+                    className="mt-2 w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#F0FDFA] text-[#0F766E] border border-[#5EEAD4] text-xs font-semibold rounded-md hover:border-[#0F766E] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Activity size={13} />
+                    <span>
+                      Review Run · {lastRunAnalysis.accuracy}% · Est. {lastRunAnalysis.ratingEstimate}
+                    </span>
+                    <span className="font-mono text-[10px] opacity-70">(V)</span>
+                  </button>
+                )}
+
                 {canRecordVideo && (lastRecording || isSavingVideo) && (
                   <button
                     type="button"
@@ -2430,6 +2461,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Chess.com-style Run Review modal */}
+      {showReview && lastRunAnalysis && (
+        <RunReviewModal
+          analysis={lastRunAnalysis}
+          onClose={() => setShowReview(false)}
+        />
       )}
     </div>
   );

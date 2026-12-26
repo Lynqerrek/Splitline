@@ -8,6 +8,14 @@ import {
   getAdaptiveWaveMaxChoices,
   pickAdaptiveArchetype,
 } from './adaptive';
+import {
+  buildRunAnalysis,
+  RawTelemetryEvent,
+  RunAnalysis,
+  RunSnapshot,
+  SnapshotBall,
+  SnapshotWarning,
+} from './analysis';
 import { soundEngine } from './audio';
 import {
   ANTI_CAMP_DIST_SQ,
@@ -70,6 +78,7 @@ import {
 import { DailyChallenge } from './daily';
 import { DeathRenderContext, DeathRenderer } from './deathRenderer';
 import {
+  ARCHETYPE_META,
   calculateIqScore,
   getSpawnInterval,
   getSpeedMultiplier,
@@ -281,6 +290,14 @@ export class MouseDashEngine {
   private telegraphs: Telegraph[] = [];
   private waveWarnings: WaveWarningBar[] = [];
   private pendingWaveSpawns: PendingWaveSpawn[] = [];
+
+  // Lightweight run-review telemetry (sampled 4Hz during PLAYING only)
+  private reviewSnapshots: RunSnapshot[] = [];
+  private reviewEvents: RawTelemetryEvent[] = [];
+  private reviewSampleTimer = 0;
+  private activeWaveSurvivalName: string | null = null;
+  private activeWaveSurvivalTimer = 0;
+  private lastRunAnalysis: RunAnalysis | null = null;
 
   // Reusable per-frame bucket lists & sweep-and-prune index buffer (zero GC)
   private solidIndices = new Int16Array(128);
@@ -792,6 +809,8 @@ export class MouseDashEngine {
     if (!this.keyPromptActive) return false;
 
     if (key === this.keyPromptChar) {
+      const reactionSec = clamp(this.keyPromptDuration - this.keyPromptTimeLeft, 0.04, this.keyPromptDuration);
+      const fracLeft = clamp(this.keyPromptTimeLeft / this.keyPromptDuration, 0, 1);
       this.keyPromptActive = false;
       this.keysHit += 1;
       this.keysStreak += 1;
@@ -799,6 +818,7 @@ export class MouseDashEngine {
       if (this.adaptiveEnabled) {
         this.adaptiveLiveOffset = clamp(this.adaptiveLiveOffset + 0.55, -4, 48);
       }
+      this.recordReviewEvent('key_hit', reactionSec, fracLeft, key.toUpperCase());
       soundEngine.playKeyHit(this.keysStreak);
       this.pushHud(false);
     } else {
@@ -878,6 +898,12 @@ export class MouseDashEngine {
     this.telegraphs.length = 0;
     this.waveWarnings.length = 0;
     this.pendingWaveSpawns.length = 0;
+    this.reviewSnapshots.length = 0;
+    this.reviewEvents.length = 0;
+    this.reviewSampleTimer = 0;
+    this.activeWaveSurvivalName = null;
+    this.activeWaveSurvivalTimer = 0;
+    this.lastRunAnalysis = null;
 
     const map = this.getActiveMap();
     if (!this.pointerInside) {
@@ -1363,6 +1389,7 @@ export class MouseDashEngine {
         const threshold = nearWall ? 1.05 : 1.55;
         if (this.campTimer >= threshold) {
           this.campTimer = 0;
+          this.recordReviewEvent('anti_camp', undefined, undefined, undefined, nearWall);
           this.spawnTelegraphedSeeker(this.playerX, this.playerY, true);
           this.spawnTelegraphedSeeker(
             clamp(this.playerX + this.playerVx * 0.25, 36, ARENA_WIDTH - 36),
@@ -1426,6 +1453,21 @@ export class MouseDashEngine {
     const hitBall = this.updateBalls(dt);
     if (hitBall) {
       this.handleCollision(hitBall);
+      return;
+    }
+
+    // Track wave clear survival check + sample 4Hz review snapshots
+    if (this.activeWaveSurvivalName !== null) {
+      this.activeWaveSurvivalTimer -= dt;
+      if (this.activeWaveSurvivalTimer <= 0) {
+        this.recordReviewEvent('wave_survived', undefined, undefined, this.activeWaveSurvivalName);
+        this.activeWaveSurvivalName = null;
+      }
+    }
+    this.reviewSampleTimer -= dt;
+    if (this.reviewSampleTimer <= 0) {
+      this.reviewSampleTimer = 0.25;
+      this.captureReviewSnapshot(false);
     }
   }
 
@@ -1622,6 +1664,8 @@ export class MouseDashEngine {
     const touchR = PLAYER_RADIUS + this.zoneRadius + (this.activeMarkType === 'blue' ? 2 : 0);
     if (dx * dx + dy * dy <= touchR * touchR) {
       const wasBlue = this.activeMarkType === 'blue';
+      const timeLeft = Math.max(0, this.zoneTimeLeft);
+      const fracLeft = clamp(this.zoneTimeLeft / this.zoneDuration, 0, 1);
       this.zoneActive = false;
       this.activeMarkType = 'none';
       this.nextMarkType = wasBlue ? 'zone' : 'blue';
@@ -1631,6 +1675,7 @@ export class MouseDashEngine {
       if (this.adaptiveEnabled) {
         this.adaptiveLiveOffset = clamp(this.adaptiveLiveOffset + 0.85, -4, 48);
       }
+      this.recordReviewEvent(wasBlue ? 'blue_hit' : 'zone_hit', timeLeft, fracLeft);
       if (wasBlue) {
         soundEngine.playBlueHit(this.zoneStreak);
       } else {
@@ -2155,6 +2200,18 @@ export class MouseDashEngine {
       this.adaptiveLiveOffset = clamp(this.adaptiveLiveOffset + 0.65, -4, 48);
     }
 
+    // Compute closest clearance at graze moment for run review classification
+    let minGap = 18;
+    const balls = this.balls;
+    for (let i = 0; i < balls.length; i++) {
+      const b = balls[i];
+      const dx = b.x - this.playerX;
+      const dy = b.y - this.playerY;
+      const gap = Math.sqrt(dx * dx + dy * dy) - (PLAYER_RADIUS + b.radius);
+      if (gap < minGap) minGap = gap;
+    }
+    this.recordReviewEvent('graze', Math.max(1, minGap), this.grazeStreak);
+
     soundEngine.playGraze(this.grazeStreak);
   }
 
@@ -2306,6 +2363,31 @@ export class MouseDashEngine {
       this.bestScores[this.mode] = finalScore;
     }
 
+    const deathLabel =
+      failReason ??
+      (killer
+        ? `Hit by ${killer.archetype === 'shard' ? 'Shard' : ARCHETYPE_META[killer.archetype].name}`
+        : 'Run Ended');
+    const deathSnapIdx = this.captureReviewSnapshot(true);
+    this.reviewEvents.push({
+      t: this.elapsed,
+      type: 'death',
+      snapshotIndex: deathSnapIdx,
+    });
+    this.lastRunAnalysis = buildRunAnalysis({
+      mode: this.mode,
+      adaptive: isAdaptive,
+      score: finalScore,
+      tierName,
+      map: this.getActiveMap(),
+      failLabel: deathLabel,
+      grazes: this.grazes,
+      zonesHit: this.zonesHit,
+      keysHit: this.keysHit,
+      snapshots: this.reviewSnapshots,
+      events: this.reviewEvents,
+    });
+
     this.callbacks.onGameOver({
       mode: this.mode,
       adaptive: isAdaptive,
@@ -2326,9 +2408,121 @@ export class MouseDashEngine {
     this.pushHud(true);
   }
 
+  public getLastRunAnalysis(): RunAnalysis | null {
+    return this.lastRunAnalysis;
+  }
+
+  private captureReviewSnapshot(isDeath: boolean): number {
+    // Cap history at 420 frames (~105s at 4Hz) by keeping newest & thinning oldest only if huge
+    if (!isDeath && this.reviewSnapshots.length >= 420) {
+      return this.reviewSnapshots.length - 1;
+    }
+
+    const balls = this.balls;
+    const len = balls.length;
+    let nearestDist = 999;
+    let nearCount = 0;
+    const snapBalls: SnapshotBall[] = [];
+    const maxSnapBalls = 44;
+
+    for (let i = 0; i < len; i++) {
+      const b = balls[i];
+      const dx = b.x - this.playerX;
+      const dy = b.y - this.playerY;
+      const gap = Math.sqrt(dx * dx + dy * dy) - (PLAYER_RADIUS + b.radius);
+      if (gap < nearestDist) nearestDist = gap;
+      if (gap < 115) nearCount += 1;
+      if (snapBalls.length < maxSnapBalls && b.x > -24 && b.x < ARENA_WIDTH + 24 && b.y > -24 && b.y < ARENA_HEIGHT + 24) {
+        snapBalls.push({ x: Math.round(b.x), y: Math.round(b.y), r: b.radius, arch: b.archetype });
+      }
+    }
+
+    const wallDist = Math.min(
+      this.playerX,
+      ARENA_WIDTH - this.playerX,
+      this.playerY,
+      ARENA_HEIGHT - this.playerY,
+    );
+
+    let evalScore = 0;
+    if (isDeath) {
+      evalScore = -100;
+    } else {
+      const spaceTerm = clamp((nearestDist - 42) * 1.15, -72, 62);
+      const crowdPenalty = Math.min(48, nearCount * 11 + Math.max(0, len - 12) * 1.8);
+      const wallPenalty = wallDist < 55 ? (55 - wallDist) * 0.45 : 0;
+      const timerPenalty =
+        (this.zoneActive && this.zoneTimeLeft < 1.2 ? (1.2 - this.zoneTimeLeft) * 18 : 0) +
+        (this.keyPromptActive && this.keyPromptTimeLeft < 0.45 ? (0.45 - this.keyPromptTimeLeft) * 42 : 0);
+      const warnPenalty = this.waveWarnings.length > 0 ? 12 : 0;
+      evalScore = Math.round(clamp(spaceTerm + 28 - crowdPenalty - wallPenalty - timerPenalty - warnPenalty, -95, 95));
+    }
+
+    const warnings: SnapshotWarning[] = [];
+    for (let i = 0; i < this.waveWarnings.length; i++) {
+      const w = this.waveWarnings[i];
+      if (w.elapsed < w.duration + 0.15) {
+        warnings.push({
+          edge: w.edge,
+          start: w.start,
+          end: w.end,
+          gapStart: w.gapStart,
+          gapEnd: w.gapEnd,
+        });
+      }
+    }
+
+    const snap: RunSnapshot = {
+      t: Number(this.elapsed.toFixed(2)),
+      px: Math.round(this.playerX),
+      py: Math.round(this.playerY),
+      balls: snapBalls,
+      zone: this.zoneActive
+        ? {
+            x: Math.round(this.zoneX),
+            y: Math.round(this.zoneY),
+            r: this.zoneRadius,
+            kind: this.activeMarkType === 'blue' ? 'blue' : 'zone',
+          }
+        : null,
+      keyChar: this.keyPromptActive ? this.keyPromptChar : null,
+      warnings,
+      evalScore,
+      nearestDist: nearestDist === 999 ? 200 : Math.max(0, nearestDist),
+      activeThreats: len + this.telegraphs.length,
+    };
+
+    this.reviewSnapshots.push(snap);
+    return this.reviewSnapshots.length - 1;
+  }
+
+  private recordReviewEvent(
+    type: RawTelemetryEvent['type'],
+    value?: number,
+    extra?: number,
+    label?: string,
+    nearWall?: boolean,
+  ) {
+    if (this.state !== 'PLAYING') return;
+    const snapIdx = this.captureReviewSnapshot(false);
+    this.reviewEvents.push({
+      t: Number(this.elapsed.toFixed(2)),
+      type,
+      value,
+      extra,
+      label,
+      nearWall,
+      snapshotIndex: snapIdx,
+    });
+  }
+
   private showWaveBanner(text: string) {
     this.waveBanner = text;
     this.waveBannerTimer = 2.4;
+    if (text.startsWith('Wave · ')) {
+      this.activeWaveSurvivalName = text.slice(7);
+      this.activeWaveSurvivalTimer = 2.15;
+    }
   }
 
   private spawnByArchetype(archetype: BallArchetype, speedMult: number) {
